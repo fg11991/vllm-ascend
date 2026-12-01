@@ -1364,11 +1364,27 @@ class TreeSpecConfig:
             or spec is None
             or not spec.use_dspark()
             or draft is None
-            or "Qwen3DSparkModel" not in (draft.architectures or ())
         ):
             raise ValueError("Tree speculation requires a Qwen3 hybrid target and Qwen3 DSpark on Model Runner V2")
-        if self.budget < spec.num_speculative_tokens:
-            raise ValueError("tree_spec_config.budget must be >= num_speculative_tokens")
+
+        from vllm_ascend.worker.v2.spec_decode import dsv4_dspark_draft
+
+        if "Qwen3DSparkModel" not in (draft.architectures or ()) or dsv4_dspark_draft(vllm_config):
+            hf_config = draft.hf_config
+            raise ValueError(
+                "Tree speculation requires a Qwen3 DSpark drafter normalized to Qwen3DSparkModel. "
+                f"Got model_type={getattr(hf_config, 'model_type', None)!r}, "
+                f"architectures={draft.architectures!r}, "
+                f"hf_architectures={getattr(hf_config, 'architectures', None)!r}."
+            )
+
+        depth = spec.num_speculative_tokens
+        max_budget = self.topk * depth
+        if not depth <= self.budget <= max_budget:
+            raise ValueError(
+                f"tree_spec_config.budget must be between {depth} and {max_budget} inclusive "
+                f"for topk={self.topk} and num_speculative_tokens={depth}; got {self.budget}"
+            )
         # Adaptive verification and tree verification both assign the target row budget.
         if spec.enable_adaptive_verification:
             raise ValueError("Tree speculation requires enable_adaptive_verification=false")

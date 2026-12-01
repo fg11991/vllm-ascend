@@ -47,6 +47,7 @@ from vllm_ascend.ascend_config import (
     SchedulerConfig,
     ShortRequestFirstConfig,
     SparseKVOffloadConfig,
+    TreeSpecConfig,
     clear_ascend_config,
     get_ascend_config,
     init_ascend_config,
@@ -84,6 +85,36 @@ def test_config_modules_do_not_load_vllm_config():
         "assert 'vllm.config' not in sys.modules"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+class TestTreeSpecConfig(TestBase):
+    def test_qwen_draft_classification_and_reachable_budgets(self):
+        draft = SimpleNamespace(
+            architectures=["Qwen3DSparkModel"],
+            hf_config=SimpleNamespace(model_type="qwen3", architectures=["DSparkDraftModel"]),
+        )
+        vllm_config = SimpleNamespace(
+            use_v2_model_runner=True,
+            model_config=SimpleNamespace(is_hybrid=True, architecture="Qwen3_5ForConditionalGeneration"),
+            speculative_config=SimpleNamespace(
+                use_dspark=lambda: True,
+                draft_model_config=draft,
+                num_speculative_tokens=7,
+                enable_adaptive_verification=False,
+            ),
+            cache_config=SimpleNamespace(mamba_cache_mode="none"),
+        )
+        for topk, budget in ((1, 7), (2, 14), (4, 24)):
+            TreeSpecConfig(enabled=True, topk=topk, budget=budget)._validate_backend(vllm_config)
+        for topk, budget, max_budget in ((1, 6, 7), (1, 24, 7), (2, 24, 14)):
+            with self.assertRaisesRegex(ValueError, f"between 7 and {max_budget} inclusive"):
+                TreeSpecConfig(enabled=True, topk=topk, budget=budget)._validate_backend(vllm_config)
+
+        draft.architectures = ["DSparkDraftModel"]
+        draft.hf_config.model_type = "qwen3_moe"
+        with self.assertRaisesRegex(ValueError, "model_type='qwen3_moe'.*DSparkDraftModel"):
+            TreeSpecConfig(enabled=True, topk=1, budget=7)._validate_backend(vllm_config)
+        TreeSpecConfig(enabled=False)._validate_backend(vllm_config)
 
 
 class TestRlConfig(TestBase):

@@ -805,6 +805,34 @@ class TestNPUPlatform(TestBase):
         self.assertIsNone(vllm_config.compilation_config.max_cudagraph_capture_size)
         self.assertEqual(vllm_config.compilation_config.cudagraph_capture_sizes, [1, 2, 4])
 
+    def test_tree_graph_requires_explicit_capture_settings(self):
+        from vllm.config.vllm import OptimizationLevel
+
+        vllm_config = TestNPUPlatform.mock_vllm_config()
+        vllm_config.additional_config = {"tree_spec_config": {"enabled": True, "topk": 4, "budget": 24}}
+        vllm_config.model_config.enforce_eager = False
+        vllm_config.scheduler_config.max_num_seqs = 64
+        vllm_config.compilation_config = CompilationConfig()
+        vllm_config.optimization_level = OptimizationLevel.O2
+        with self.assertRaisesRegex(ValueError, "requires explicit compilation_config.cudagraph_capture_sizes"):
+            self.platform.apply_config_platform_defaults(vllm_config)
+
+        vllm_config.optimization_level = OptimizationLevel.O0
+        self.platform.apply_config_platform_defaults(vllm_config)
+        self.assertIsNone(vllm_config.compilation_config.max_cudagraph_capture_size)
+
+        vllm_config.optimization_level = OptimizationLevel.O2
+        sizes = list(range(25, 1601, 25))
+        vllm_config.compilation_config.cudagraph_capture_sizes = sizes.copy()
+        self.platform.apply_config_platform_defaults(vllm_config)
+        self.assertEqual(vllm_config.compilation_config.cudagraph_capture_sizes, sizes)
+
+        vllm_config.compilation_config.cudagraph_capture_sizes = None
+        vllm_config.additional_config = {"tree_spec_config": {"enabled": "false"}}
+        vllm_config.speculative_config = MagicMock(num_speculative_tokens=7)
+        self.platform.apply_config_platform_defaults(vllm_config)
+        self.assertEqual(vllm_config.compilation_config.max_cudagraph_capture_size, 512)
+
     def test_check_ascend_config_oproj_tp_requires_offload_connector(self):
         from vllm_ascend.platform import _check_ascend_config
 

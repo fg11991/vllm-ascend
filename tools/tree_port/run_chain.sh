@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run inside wyd_va_030rc2_1028. Select the tested post1 checkout via ASCEND_SRC.
+# Run inside wyd_va_030rc2_1028. Select the tested checkout via ASCEND_SRC.
+# V2 chain control. Use the same DRAFT_SAMPLE_METHOD as the tree and send requests at temperature 0.
+# TREE_PORT_MATCH_CACHE=1 TREE_PORT_GREEDY_TARGET=1 VLLM_ASCEND_FA4_TARGET_ATTN=0 \
+#   bash tools/tree_port/run_chain.sh
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ASCEND_SRC="${ASCEND_SRC:-$(cd "$script_dir/../.." && pwd)}"
 VLLM_CORE_SRC="${VLLM_CORE_SRC:-/vllm-workspace/vllm}"
-FA4_SRC="${FA4_SRC:-/opt/w00958190/1128_redhat_dspark/stage1/fa4-1123}"
-MODEL_DIR=/opt/models/Qwen3.8-27B
+MODEL_DIR="${MODEL_DIR:-/opt/models/Qwen3.8-27B}"
 DRAFT_DIR="${DRAFT_DIR:-/mnt/models/Qwen3.8-27b-fullvocab-step60000/}"
 PORT="${PORT:-45008}"
 LOG_DIR=/opt/w00958190/specforge_tmp/logs/tree_port_20261201
@@ -46,15 +48,12 @@ args=(
     --reasoning-parser qwen3
     --allowed-local-media-path /
     --enable-request-id-headers
-    --default-chat-template-kwargs '{"enable_thinking":false}'
     --speculative-config "$speculative_config"
     --compilation-config "$compilation_config"
 )
 if [[ "${TREE_PORT_MATCH_CACHE:-0}" == 1 ]]; then
     # A matched chain control for tree tests needs the same Mamba cache mode.
     args+=(--no-enable-prefix-caching)
-else
-    args+=(--enable-prefix-caching)
 fi
 if [[ "${TREE_PORT_PRE_PORT:-0}" != 1 ]]; then
     default_additional_config='{"tree_spec_config":{"enabled":false}}'
@@ -84,10 +83,10 @@ else
 fi
 set -u
 export ASCEND_RT_VISIBLE_DEVICES="${TREE_PORT_DEVICES:-0,1,2,3}"
-export PYTHONPATH="$ASCEND_SRC:$VLLM_CORE_SRC:$FA4_SRC${PYTHONPATH:+:$PYTHONPATH}"
+# The configured environment supplies FA4 unless an operator explicitly selects a source tree.
+export PYTHONPATH="$ASCEND_SRC:$VLLM_CORE_SRC${FA4_SRC:+:$FA4_SRC}${PYTHONPATH:+:$PYTHONPATH}"
 export VLLM_USE_V2_MODEL_RUNNER=1
 export VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK=2
-export VLLM_ASCEND_KV_GROUP_MIN_SIZE=16
 export model_hook=0 OMP_PROC_BIND=false OMP_NUM_THREADS=100
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_IF_BASE_PORT="${HCCL_IF_BASE_PORT:-60003}" HCCL_OP_EXPANSION_MODE=AIV HCCL_CONNECT_TIMEOUT=7200

@@ -33,7 +33,7 @@ from vllm_ascend import envs as envs_ascend
 # todo: please remove it when solve cuda hard code in vllm
 os.environ["VLLM_DISABLE_SHARED_EXPERTS_STREAM"] = "1"
 
-from vllm_ascend.ascend_config import KVPPConfig, get_ascend_config, init_ascend_config
+from vllm_ascend.ascend_config import KVPPConfig, TreeSpecConfig, get_ascend_config, init_ascend_config
 from vllm_ascend.device.hardware_profile import (
     AttentionBackendFamily,
     HardwareCapability,
@@ -587,6 +587,11 @@ class NPUPlatform(Platform):
         # ascend_config is only used for verification, this object must NOT be modified here
         ascend_config = init_ascend_config(vllm_config)
         if ascend_config.tree_spec_config.enabled:
+            from vllm import envs as vllm_envs
+
+            # The Rust frontend submits requests without the Python admission guard.
+            if vllm_envs.VLLM_USE_RUST_FRONTEND:
+                raise ValueError("Tree speculation requires the Python frontend; disable VLLM_USE_RUST_FRONTEND")
             # Reject stochastic target requests at admission, before any tree work is queued.
             from vllm_ascend.patch.platform.patch_tree_request import install_tree_temperature_guard
 
@@ -1718,13 +1723,36 @@ def _get_reduced_cg_cap(vllm_config: VllmConfig) -> int | None:
 
     Returning `None` means the platform should not inject a default. This
     covers the cases where the user has already provided either
-    `max_cudagraph_capture_size` or `cudagraph_capture_sizes`.
+    `max_cudagraph_capture_size` or `cudagraph_capture_sizes`, or tree is enabled
+    with graph execution disabled.
     """
     compilation_config = vllm_config.compilation_config
     if compilation_config.max_cudagraph_capture_size is not None:
         return None
     if compilation_config.cudagraph_capture_sizes is not None:
         return None
+
+    tree_options = (getattr(vllm_config, "additional_config", None) or {}).get("tree_spec_config") or {}
+    if tree_options and TreeSpecConfig(**tree_options).enabled:
+        from vllm.config.compilation import CUDAGraphMode
+        from vllm.config.vllm import OPTIMIZATION_LEVEL_TO_CONFIG
+
+        model_config = vllm_config.model_config
+        if model_config is None or model_config.enforce_eager:
+            return None
+
+        # This hook runs before vLLM applies its graph-mode defaults.
+        graph_mode = compilation_config.cudagraph_mode
+        if graph_mode is None:
+            defaults = OPTIMIZATION_LEVEL_TO_CONFIG[vllm_config.optimization_level]
+            graph_mode = defaults["compilation_config"]["cudagraph_mode"]
+        if graph_mode == CUDAGraphMode.NONE:
+            return None
+        raise ValueError(
+            "Tree speculation with graph execution requires explicit compilation_config.cudagraph_capture_sizes "
+            "or max_cudagraph_capture_size. For uniform tree FULL graphs, specify sizes in multiples of "
+            "1 + tree_spec_config.budget."
+        )
 
     scheduler_config = getattr(vllm_config, "scheduler_config", None)
     max_num_seqs = getattr(scheduler_config, "max_num_seqs", None)
@@ -1735,12 +1763,6 @@ def _get_reduced_cg_cap(vllm_config: VllmConfig) -> int | None:
     speculative_config = getattr(vllm_config, "speculative_config", None)
     if speculative_config and speculative_config.num_speculative_tokens:
         decode_query_len += speculative_config.num_speculative_tokens
-        tree_options = (getattr(vllm_config, "additional_config", None) or {}).get("tree_spec_config") or {}
-        if tree_options.get("enabled", False) and tree_options.get("budget") and tree_options.get("topk"):
-            from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
-
-            # Platform defaults precede AscendConfig initialization; keep the post1 cap for implicit sizes.
-            decode_query_len = TreeShape.from_config(vllm_config).target_query_len
 
     return min(max_num_seqs * decode_query_len, 512)
 
