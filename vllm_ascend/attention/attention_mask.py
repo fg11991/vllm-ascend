@@ -229,6 +229,17 @@ class AttentionMaskBuilder:
                 # 2D splitfuse mask. TND + sparse 3 rejects a 4D tree mask.
                 if for_capture and not tree_shaped:
                     return self.get_splitfuse_attn_mask()
+                if not for_capture and common_attn_metadata is not None:
+                    from vllm_ascend.ascend_config import get_ascend_config
+
+                    # Qwen short chain steps can use its causal mask. A ragged
+                    # branching step cannot use TND without exposing siblings.
+                    query_lens = common_attn_metadata.query_start_loc_cpu[:num_decode + 1].diff()
+                    tree_width = 1 + tree_visibility.shape[-1]
+                    if query_lens.numel() != num_decode or not bool((query_lens == tree_width).all()):
+                        if get_ascend_config().tree_spec_config.topk <= 1 or bool((query_lens <= 1).all()):
+                            return self.get_splitfuse_attn_mask()
+                        raise NotImplementedError("Qwen branching tree attention requires uniform verification rows")
                 return self.get_tree_attention_mask(
                     tree_visibility, seq_lens, num_decode, for_capture=for_capture,
                     common_attn_metadata=common_attn_metadata,
@@ -277,8 +288,6 @@ class AttentionMaskBuilder:
             cap_kv = alloc_kv
         # Use the allocated KV width so graph capture binds a fixed shape.
         attn_mask = self._tree_attn_mask[:num_decode, :, :query_len, :cap_kv]
-        # Triton needs a contiguous bool→int8 view; sliced caps (kv_len < cap)
-        # are non-contiguous and must stay on the torch path.
         qsl = (
             common_attn_metadata.query_start_loc
             if common_attn_metadata is not None
@@ -296,38 +305,21 @@ class AttentionMaskBuilder:
             and done[5] == seq_lens.data_ptr()
         ):
             return attn_mask
-        mask_slice = attn_mask[:num_mask]
-        if mask_slice.device.type == "npu" and mask_slice.is_contiguous():
-            from vllm_ascend.ops.triton.spec_decode.tree.attention_mask import (
-                fill_tree_attention_mask_triton,
-            )
-
-            prev = seq_lens[:num_mask].to(dtype=torch.int32)
-            if prev.device != self.device:
-                prev = prev.to(self.device, non_blocking=True)  # H2D
-            prev = prev - query_len
-            fill_tree_attention_mask_triton(
-                mask_slice, tree_visibility[:num_mask], prev
-            )
-            if num_decode > num_mask:
-                attn_mask[num_mask:].fill_(True)
-            self._sync_tree_fia_bsnd(num_decode, query_len, cap_kv)
-            if qsl is not None:
-                self._tree_mask_done = (
-                    tree_visibility, qsl, num_decode, query_len, for_capture,
-                    seq_lens.data_ptr(),
-                )
-            return attn_mask
+        # The upstream 64x128 Triton tile exceeds the post1 910B3 compiler's UB.
+        # Use the upstream tensor fallback until a compatible tile is validated.
         attn_mask.fill_(True)
         for i in range(num_mask):
             req_mask = attn_mask[i, 0]
             prev_kv_len = int(seq_lens[i]) - query_len
+            # A padded request has no logical prefix or tree nodes to expose.
+            if prev_kv_len < 0:
+                continue
             req_mask[:, : prev_kv_len + 1] = False
             # tree_visibility: True = can attend; FIA bool mask: True = masked out.
             # Draft columns are slot-indexed (contiguous j). KV slot_mapping uses
             # unique token-index coordinates while RoPE positions stay depth-based.
             draft_start = prev_kv_len + 1
-            req_mask[1:, draft_start : draft_start + max_nodes] = ~tree_visibility[i]
+            req_mask[1:1 + max_nodes, draft_start : draft_start + max_nodes] = ~tree_visibility[i]
         self._sync_tree_fia_bsnd(num_decode, query_len, cap_kv)
         if qsl is not None:
             self._tree_mask_done = (

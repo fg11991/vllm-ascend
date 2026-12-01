@@ -23,6 +23,7 @@ import numpy as np
 import torch
 from vllm.config.compilation import CUDAGraphMode
 from vllm.distributed.kv_transfer import get_kv_transfer_group, has_kv_transfer_group
+from vllm.logger import logger
 from vllm.model_executor.layers.mamba.mamba_utils import is_conv_state_dim_first
 from vllm.v1.core.sched.output import NewRequestData
 from vllm.v1.kv_cache_interface import KVCacheConfig
@@ -490,6 +491,9 @@ class AscendMambaHybridModelState(MambaHybridModelState, AscendModelState):
                 self._tree_is_tree_row,
                 num_computed_tokens,
             )
+        if resume_column is not None:
+            # Identify real tree rollback in the post1 single-branch regression logs.
+            logger.info_once("Qwen GDN tree state rollback committed (graph=%s)", committed)
         self._tree_resume_column = None
         self._tree_path = None
         self._tree_num_sampled = None

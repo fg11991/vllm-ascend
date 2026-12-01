@@ -649,6 +649,10 @@ class AscendTreeSpeculator(AscendDFlashSpeculator):
                     # tree builder. ``super().propose`` returns the chain-shaped
                     # draft view, while the finalized layout contains budget nodes.
                     out = self.tree.tokens[: input_batch.num_reqs, : self.budget]
+                    if self.tree_builder.num_selected_nodes < self.budget:
+                        # vLLM 0.30 embeds every scheduled async slot, including unused nodes.
+                        # Keep the tree's sentinel and count intact while returning valid input IDs.
+                        return out.clamp_min(0)
                     return out
             return tokens
         finally:

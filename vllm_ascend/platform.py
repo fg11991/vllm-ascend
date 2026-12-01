@@ -793,6 +793,9 @@ def _configure_minimax_m3_a5_mixed_kv_cache(vllm_config: VllmConfig) -> None:
 def _configure_fa4_target_attention(vllm_config: VllmConfig, ascend_config: AscendConfig) -> None:
     if not envs_ascend.VLLM_ASCEND_FA4_TARGET_ATTN:
         return
+    if ascend_config.tree_spec_config.enabled:
+        # The post1 causal FA4 target backend does not read the tree visibility mask.
+        raise ValueError("Tree speculation requires VLLM_ASCEND_FA4_TARGET_ATTN=0")
 
     from vllm.v1.attention.backends.registry import AttentionBackendEnum
     from vllm.v1.kv_cache_interface import KVCacheSpecKind
