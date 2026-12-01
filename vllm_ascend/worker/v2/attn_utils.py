@@ -202,22 +202,24 @@ def _align_hybrid_attention_page_sizes(kv_cache_specs: dict[str, KVCacheSpec]) -
 _TREE_KERNEL_BLOCK_SIZE = 128
 
 
-def _align_tree_mamba_page_size(page_size: int, spec: MambaSpec, vllm_config: VllmConfig) -> int:
-    """Round a tree-expanded GDN page to the attention kernel block stride.
+def _align_tree_mamba_page_size(
+    page_size: int,
+    vllm_config: VllmConfig,
+    mamba_specs: Iterable[MambaSpec],
+    fa4_specs: Iterable[AttentionSpec],
+) -> int:
+    """Align the shared page for state views and every FA4 consumer."""
+    from vllm_ascend.attention.fa4_v1 import fa4_page_elements
 
-    The Ascend CUSTOM attention path uses 128-token kernel blocks. The
-    scheduler block may contain several such kernel blocks (for Qwen3.8 it is
-    896 tokens, i.e. seven blocks), and the combined Attention view divides
-    every padded page by that count. Tree-only GDN columns are appended after
-    the platform has selected the scheduler block, so round the expanded page
-    here before it is shared with the Attention cache.
-    """
-    scheduler_block_size = getattr(getattr(vllm_config, "cache_config", None), "block_size", None)
-    if not isinstance(scheduler_block_size, int) or scheduler_block_size <= 0:
-        scheduler_block_size = _TREE_KERNEL_BLOCK_SIZE
+    scheduler_block_size = vllm_config.cache_config.block_size
     num_kernel_blocks = max(1, scheduler_block_size // _TREE_KERNEL_BLOCK_SIZE)
-    alignment_bytes = math.lcm(num_kernel_blocks * get_dtype_size(spec.dtypes[0]), 4)
-    return math.ceil(page_size / alignment_bytes) * alignment_bytes
+    alignment_bytes = math.lcm(4, *(num_kernel_blocks * get_dtype_size(spec.dtypes[0]) for spec in mamba_specs))
+    for spec in fa4_specs:
+        # The pool page spans all kernel blocks in a storage block. Each FA4
+        # virtual page ID can represent only an integral number of dense pages.
+        dense_page_bytes = fa4_page_elements(get_storage_block_size(spec), spec.num_kv_heads, spec.head_size)
+        alignment_bytes = math.lcm(alignment_bytes, dense_page_bytes * get_dtype_size(spec.dtype))
+    return ((page_size + alignment_bytes - 1) // alignment_bytes) * alignment_bytes
 
 
 def _widen_mamba_spec_for_tree(spec: MambaSpec, vllm_config: VllmConfig) -> MambaSpec:
@@ -243,13 +245,10 @@ def _widen_mamba_spec_for_tree(spec: MambaSpec, vllm_config: VllmConfig) -> Mamb
     conv_dim = max(conv_shape)
     expected_columns = width - 1 + slots
     conv_shape = (conv_dim, expected_columns) if is_conv_state_dim_first() else (expected_columns, conv_dim)
-    # A vLLM 0.30 MambaSpec can be unpadded before hybrid cache alignment.
-    expanded_page_size = spec.page_size_bytes + extra_columns * conv_dim * get_dtype_size(spec.dtypes[0])
-    return replace(
-        spec,
-        shapes=(conv_shape, *spec.shapes[1:]),
-        page_size_padded=_align_tree_mamba_page_size(expanded_page_size, spec, vllm_config),
-    )
+    widened = replace(spec, shapes=(conv_shape, *spec.shapes[1:]), page_size_padded=None)
+    # Reuse the existing hybrid-page padding before growing the physical page.
+    page_size = max(spec.page_size_bytes, widened.real_page_size_bytes)
+    return replace(widened, page_size_padded=page_size)
 
 
 def get_kv_cache_spec(vllm_config: VllmConfig) -> dict[str, KVCacheSpec]:
@@ -260,6 +259,7 @@ def get_kv_cache_spec(vllm_config: VllmConfig) -> dict[str, KVCacheSpec]:
     kv_cache_spec: dict[str, KVCacheSpec] = {}
     attention_layer_names: list[str] = []
     mamba_specs: dict[str, MambaSpec] = {}
+    widened_mamba_layers: dict[str, MambaSpec] = {}
     layer_type = AttentionLayerBase
     attn_layers = get_layers_from_vllm_config(vllm_config, layer_type)
     sfa_dcp_replicated_indexer_size = (
@@ -290,7 +290,10 @@ def get_kv_cache_spec(vllm_config: VllmConfig) -> dict[str, KVCacheSpec]:
         if isinstance(spec, MambaSpec):
             if get_ascend_config().tree_spec_config.enabled:
                 # Avoid even importing tree rollback helpers on the post1 path.
-                spec = _widen_mamba_spec_for_tree(spec, vllm_config)
+                widened = _widen_mamba_spec_for_tree(spec, vllm_config)
+                if widened != spec:
+                    widened_mamba_layers[layer_name] = spec
+                spec = widened
             # Keep Mamba groups after attention groups. Ascend graph parameter
             # updates rely on this stable backend ordering.
             mamba_specs[layer_name] = spec
@@ -399,6 +402,46 @@ def get_kv_cache_spec(vllm_config: VllmConfig) -> dict[str, KVCacheSpec]:
     if mamba_specs:
         _align_hybrid_attention_page_sizes(kv_cache_spec)
         common_page_size = max(spec.page_size_bytes for spec in (*kv_cache_spec.values(), *mamba_specs.values()))
+        if widened_mamba_layers:
+            from vllm_ascend.attention.fa4_v1 import AscendFA4Backend, fa4_page_elements
+
+            fa4_specs = {
+                name: kv_cache_spec[name]
+                for name in attention_layer_names
+                if issubclass(attn_layers[name].get_attn_backend(), AscendFA4Backend)
+            }
+            common_page_size = _align_tree_mamba_page_size(
+                common_page_size, vllm_config, mamba_specs.values(), fa4_specs.values()
+            )
+            logger.info("Tree GDN widened cache layers (%d): %s", len(widened_mamba_layers), list(widened_mamba_layers))
+            for name, original in widened_mamba_layers.items():
+                spec = mamba_specs[name]
+                logger.info_once(
+                    "Tree GDN cache layout: real_page_bytes=%d original_page_bytes=%d original_slack_bytes=%d "
+                    "conv_dim=%d extra_columns=%d num_speculative_blocks=%d expanded_content_bytes=%d "
+                    "final_page_bytes=%d",
+                    original.real_page_size_bytes,
+                    original.page_size_bytes,
+                    original.page_size_bytes - original.real_page_size_bytes,
+                    max(original.shapes[0]),
+                    min(spec.shapes[0]) - min(original.shapes[0]),
+                    spec.num_speculative_blocks,
+                    spec.real_page_size_bytes,
+                    common_page_size,
+                )
+            kernel_block = AscendFA4Backend.get_supported_kernel_block_sizes()[0]
+            for spec in fa4_specs.values():
+                page_elements = fa4_page_elements(kernel_block, spec.num_kv_heads, spec.head_size)
+                kernel_blocks = get_storage_block_size(spec) // kernel_block
+                stride_elements = common_page_size // (kernel_blocks * get_dtype_size(spec.dtype))
+                logger.info_once(
+                    "Tree FA4 cache layout: scheduler_page_bytes=%d kernel_page_elements=%d "
+                    "kernel_stride_elements=%d fa4_stride_factor=%d fa4_stride_remainder=%d",
+                    common_page_size,
+                    page_elements,
+                    stride_elements,
+                    *divmod(stride_elements, page_elements),
+                )
         for layer_name in attention_layer_names:
             spec = kv_cache_spec[layer_name]
             page_size_padded = common_page_size if spec.page_size_bytes < common_page_size else spec.page_size_padded

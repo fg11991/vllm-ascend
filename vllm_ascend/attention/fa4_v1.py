@@ -106,6 +106,11 @@ def _build_fa4_seq_tensors(num_tokens: int, seq_lens: torch.Tensor) -> tuple[tor
     return cu_seqlens_q, seq_lens.to(torch.int32).clamp_min(1)
 
 
+def fa4_page_elements(block_size: int, num_kv_heads: int, head_size: int) -> int:
+    """Number of elements in one dense K or V page."""
+    return block_size * num_kv_heads * head_size
+
+
 def _fa4_cache_views(
     key: torch.Tensor,
     value: torch.Tensor,
@@ -125,7 +130,7 @@ def _fa4_cache_views(
     if key.is_contiguous() and value.is_contiguous():
         return key, value, block_table.contiguous()
     num_blocks, block_size, num_heads, head_size = key.shape
-    page_elements = block_size * num_heads * head_size
+    page_elements = fa4_page_elements(block_size, num_heads, head_size)
     inner_strides = (num_heads * head_size, head_size, 1)
     if (
         num_blocks <= 0

@@ -2719,6 +2719,56 @@ def test_reshape_kv_cache_v2_builds_c8_mxfp_views(monkeypatch, head_size_v):
         assert view.untyped_storage().data_ptr() == raw.untyped_storage().data_ptr()
 
 
+@pytest.mark.parametrize(
+    ("budget", "content_bytes", "page_bytes", "stride_factor"),
+    [
+        (7, 842752, 917504, 2),
+        (14, 878592, 917504, 2),
+        (21, 914432, 917504, 2),
+        (24, 929792, 1376256, 3),
+        (28, 950272, 1376256, 3),
+    ],
+)
+def test_qwen_tree_cache_grows_only_to_an_addressable_fa4_page(
+    monkeypatch, budget, content_bytes, page_bytes, stride_factor
+):
+    from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
+
+    from vllm_ascend.attention.fa4_v1 import _fa4_cache_views
+    from vllm_ascend.worker.v2.spec_decode.tree import state_rollback
+
+    monkeypatch.setattr(state_rollback, "tree_state_slot_count", lambda _: budget + 1)
+    config = SimpleNamespace(
+        cache_config=SimpleNamespace(block_size=896),
+        speculative_config=SimpleNamespace(num_speculative_tokens=7),
+    )
+    conv = (2560, 10) if attn_utils.is_conv_state_dim_first() else (10, 2560)
+    baseline = MambaSpec(
+        block_size=65536,
+        shapes=(conv, (12, 128, 128)),
+        dtypes=(torch.bfloat16, torch.float32),
+        page_size_padded=917504,
+        mamba_type=MambaAttentionBackendEnum.GDN_ATTN,
+        num_speculative_blocks=7,
+    )
+    draft = FullAttentionSpec(block_size=896, num_kv_heads=1, head_size=256, dtype=torch.bfloat16)
+    widened = attn_utils._widen_mamba_spec_for_tree(baseline, config)
+    assert widened.real_page_size_bytes == content_bytes
+    assert widened.num_speculative_blocks == budget
+    assert attn_utils._align_tree_mamba_page_size(widened.page_size_bytes, config, (widened,), (draft,)) == page_bytes
+
+    raw = torch.empty(2 * page_bytes, dtype=torch.int8)
+    keys, values = attn_utils._reshape_combined_attention_kv_cache(
+        raw, (2, 14, 128, 1, 256), torch.bfloat16, page_bytes, 7
+    )
+    blocks = [13, 0, 7]
+    virtual_keys, virtual_values, table = _fa4_cache_views(keys, values, torch.tensor([blocks], dtype=torch.int32))
+    assert table.tolist() == [[block * stride_factor for block in blocks]]
+    for block, virtual_block in zip(blocks, table[0].tolist()):
+        assert virtual_keys[virtual_block].data_ptr() == keys[block].data_ptr()
+        assert virtual_values[virtual_block].data_ptr() == values[block].data_ptr()
+
+
 def test_reshape_kv_cache_v2_rejects_split_c8_raw(monkeypatch):
     spec = mxfp_cache_spec(_plain_full_attention_spec())
     layer_name = "attn"

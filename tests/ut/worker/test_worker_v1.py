@@ -1129,6 +1129,42 @@ class TestNPUWorker(TestBase):
         worker.model_runner.profile_run.assert_called_once_with()
         worker._apply_kv_offload_decode_memory_constraints.assert_called_once_with(8192)
 
+    def test_tree_gdn_state_must_fit_one_request(self):
+        from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
+
+        import vllm_ascend.worker.worker as worker_module
+
+        NPUWorker = worker_module.NPUWorker
+        ascend_config = SimpleNamespace(
+            tree_spec_config=SimpleNamespace(enabled=True),
+            sparse_kv_offload_config=SimpleNamespace(enabled=False),
+        )
+        worker = NPUWorker.__new__(NPUWorker)
+        worker.use_v2_model_runner = True
+        worker._kvpp_cache_allocation_plan = None
+        worker.cache_config = SimpleNamespace(mamba_cache_mode="none", kv_cache_memory_bytes=2048)
+        worker.scheduler_config = SimpleNamespace(max_num_seqs=64)
+        worker.init_snapshot = SimpleNamespace(free_memory=16384)
+        worker.vllm_config = SimpleNamespace(
+            cache_config=worker.cache_config, additional_config={}, kv_transfer_config=None
+        )
+        gdn_spec = MambaSpec(
+            block_size=8,
+            shapes=((8,),),
+            dtypes=(torch.bfloat16,),
+            page_size_padded=256,
+            mamba_type=MambaAttentionBackendEnum.GDN_ATTN,
+            num_speculative_blocks=3,
+        )
+        worker.model_runner = MagicMock()
+        worker.model_runner.get_kv_cache_spec.return_value = {"gdn0": gdn_spec, "gdn1": gdn_spec}
+        with patch.object(worker_module, "get_ascend_config", return_value=ascend_config):
+            worker.get_kv_cache_spec()
+            self.assertEqual(worker.determine_available_memory(), 2048)
+            worker.cache_config.kv_cache_memory_bytes = 2047
+            with self.assertRaisesRegex(ValueError, "one request needs 2048 bytes.*2047 bytes"):
+                worker.determine_available_memory()
+
     @patch("vllm_ascend.worker.worker.get_ascend_config")
     @patch("vllm_ascend.worker.worker.memory_profiling")
     @patch("vllm_ascend.worker.worker.torch.npu.reset_peak_memory_stats")

@@ -48,6 +48,7 @@ from vllm.tasks import SupportedTask
 from vllm.utils.mem_constants import GiB_bytes
 from vllm.utils.mem_utils import MemorySnapshot, format_gib, memory_profiling
 from vllm.utils.torch_utils import STR_DTYPE_TO_TORCH_DTYPE
+from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 from vllm.v1.core.kv_cache_utils import get_kv_cache_groups, unify_hybrid_kv_cache_specs
 from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
 from vllm.v1.kv_cache_interface import (
@@ -563,6 +564,30 @@ class NPUWorker(WorkerBase):
         num_blocks = plan.get_num_blocks(available_bytes)
         return num_blocks * sum(spec.page_size_bytes for spec in plan.logical_cache_spec.values())
 
+    def _finalize_kv_cache_memory_budget(self, available_bytes: int) -> int:
+        state_bytes = getattr(self, "_tree_gdn_bytes_per_request", 0)
+        if state_bytes:
+            max_num_seqs = self.scheduler_config.max_num_seqs
+            state_only_capacity = max(0, int(available_bytes)) // state_bytes
+            # The scheduler can queue requests when the shared cache pool is full.
+            # This is a GDN-only limit; the core planner also accounts for attention.
+            logger.info(
+                "Tree GDN cache per rank: bytes_per_request=%d, max_num_seqs=%d, "
+                "projected_state_bytes=%d, kv_budget_bytes=%d, state_only_max_requests=%d",
+                state_bytes,
+                max_num_seqs,
+                state_bytes * max_num_seqs,
+                available_bytes,
+                state_only_capacity,
+            )
+            if state_only_capacity == 0:
+                raise ValueError(
+                    f"Tree GDN state for one request needs {state_bytes} bytes per rank, "
+                    f"exceeding the available KV cache budget of {int(available_bytes)} bytes. "
+                    "Reduce the tree budget or increase the available KV cache budget."
+                )
+        return self._apply_kvpp_memory_budget(available_bytes)
+
     @torch.inference_mode()
     def determine_available_memory(self) -> int:
         """Profiles the peak memory usage of the model to determine how much
@@ -592,7 +617,7 @@ class NPUWorker(WorkerBase):
                 GiB(self.init_snapshot.free_memory),
                 GiB(kv_cache_memory_bytes),
             )
-            return self._apply_kvpp_memory_budget(
+            return self._finalize_kv_cache_memory_budget(
                 self._apply_kv_offload_decode_memory_constraints(kv_cache_memory_bytes)
             )
 
@@ -663,7 +688,7 @@ class NPUWorker(WorkerBase):
         self.available_kv_cache_memory_bytes = self._apply_kv_offload_decode_memory_constraints(
             self.available_kv_cache_memory_bytes
         )
-        return self._apply_kvpp_memory_budget(self.available_kv_cache_memory_bytes)
+        return self._finalize_kv_cache_memory_budget(self.available_kv_cache_memory_bytes)
 
     def _scale_kv_cache_memory_for_multi_group(self, available_memory: int) -> int:
         """Scale the KV cache budget for vllm main's multi-group layout.
@@ -1157,7 +1182,14 @@ class NPUWorker(WorkerBase):
                 kv_cache_spec,
                 kvpp_rank,
             )
-        if get_ascend_config().sparse_kv_offload_config.enabled:
+        ascend_config = get_ascend_config()
+        if getattr(self, "use_v2_model_runner", False) and ascend_config.tree_spec_config.enabled:
+            self._tree_gdn_bytes_per_request = sum(
+                spec.max_memory_usage_bytes(self.vllm_config)
+                for spec in kv_cache_spec.values()
+                if isinstance(spec, MambaSpec) and spec.mamba_type == MambaAttentionBackendEnum.GDN_ATTN
+            )
+        if ascend_config.sparse_kv_offload_config.enabled:
             # reserve kv_cache_spec for sparse kv offload memory profile usage.
             self.kv_cache_spec = kv_cache_spec
         return kv_cache_spec
