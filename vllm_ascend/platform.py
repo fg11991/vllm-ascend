@@ -586,6 +586,11 @@ class NPUPlatform(Platform):
         # (fused MC2 exclusivity + scheduler extension policies)
         # ascend_config is only used for verification, this object must NOT be modified here
         ascend_config = init_ascend_config(vllm_config)
+        if ascend_config.tree_spec_config.enabled:
+            # Reject stochastic target requests at admission, before any tree work is queued.
+            from vllm_ascend.patch.platform.patch_tree_request import install_tree_temperature_guard
+
+            install_tree_temperature_guard()
         _validate_deepseek_v4_tp_config(vllm_config, ascend_config)
         _check_ascend_config(vllm_config, ascend_config)
 

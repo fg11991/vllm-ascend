@@ -134,7 +134,6 @@ class TreeRejectionSampler(RejectionSampler):
         logits: torch.Tensor,
         input_batch: InputBatch,
         draft_logits: torch.Tensor | None = None,
-        invalid_drafts: torch.Tensor | None = None,
     ) -> SamplerOutput:
         # GDN's snapshot convolution needs the accepted path even for a
         # single-branch tree. Other topk=1 paths keep upstream chain sampling.
@@ -143,7 +142,8 @@ class TreeRejectionSampler(RejectionSampler):
             self.path_node_ids = None
             input_batch.path_node_ids = None
             input_batch.tree_acceptance = None
-            return super().__call__(logits, input_batch, draft_logits, invalid_drafts)
+            # vLLM 0.30 accepts only these three sampler arguments.
+            return super().__call__(logits, input_batch, draft_logits)
 
         tree = TreeLayout(
             tokens=input_batch.tree_tokens,
@@ -174,6 +174,10 @@ class TreeRejectionSampler(RejectionSampler):
         )
         acceptance.active.copy_(~is_chunked & (num_logits > 0) & (query_cu[1:] > query_cu[:-1]))
         verified_nodes = tree.verified_node_counts(query_cu, cu)
+        grammar_rows = getattr(input_batch, "tree_grammar_rows", None)
+        if grammar_rows is not None:
+            # The vLLM 0.30 grammar supplies the valid root mask only; do not accept unverified children.
+            verified_nodes = verified_nodes.masked_fill(grammar_rows, 0)
         sampled = self._sampled_buf[:num_reqs]
         greedy_tree_reject(tree, logits.argmax(dim=-1), cu, verified_nodes, sampled, acceptance)
         num_rejected = torch.where(acceptance.active, num_logits - acceptance.num_sampled, 0).to(torch.int32)
