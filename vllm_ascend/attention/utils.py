@@ -403,6 +403,11 @@ class AscendCommonAttentionMetadata(CommonAttentionMetadata):
     _num_computed_tokens_cpu: torch.Tensor | None = None
     dcp_local_seq_lens_cpu: torch.Tensor | None = None
 
+    tree_visibility: torch.Tensor | None = None
+    slot_positions: torch.Tensor | None = None
+    for_cudagraph_capture: bool = False
+    seq_lens_host_exact: bool = False
+
     # TODO: Remove it when vLLM no longer uses this function.
     def unpadded(self, num_actual_tokens: int, num_actual_reqs: int) -> "AscendCommonAttentionMetadata":
         # This only use to eagle now. It will be use to enforce_eager in future.
@@ -460,6 +465,8 @@ class AscendCommonAttentionMetadata(CommonAttentionMetadata):
             offload_dummy=self.offload_dummy,
             req_ids_tensor=_slice_reqs(self.req_ids_tensor),
             token_to_req=(self.token_to_req[:num_actual_tokens] if self.token_to_req is not None else None),
+            tree_visibility=_slice_reqs(self.tree_visibility),
+            slot_positions=self.slot_positions,
         )
 
 

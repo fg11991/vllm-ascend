@@ -72,6 +72,12 @@ def fusion_pass_compile(
 def _compute_decode_cudagraph_batch_sizes(vllm_config: VllmConfig) -> list[int]:
     num_spec_tokens = vllm_config.speculative_config.num_speculative_tokens if vllm_config.speculative_config else 0
     uniform_decode_query_len = num_spec_tokens + 1
+    tree_options = (getattr(vllm_config, "additional_config", None) or {}).get("tree_spec_config") or {}
+    if tree_options.get("enabled", False):
+        from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
+
+        # Use tree verification width for DSpark as well as upstream's DFlash path.
+        uniform_decode_query_len = TreeShape.from_config(vllm_config).target_query_len
     max_num_tokens = vllm_config.scheduler_config.max_num_seqs * uniform_decode_query_len
     return [
         x

@@ -699,6 +699,28 @@
 #       Remove the patch and both imports once the supported vLLM version includes
 #       the upstream out-of-band buffer copy fix and equivalent failure diagnostics.
 #
+# ** 18. File: platform/patch_spec_decode_stats.py**
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#   1. `vllm.v1.engine.core.EngineCore.__init__`
+#      `vllm.v1.core.sched.scheduler.Scheduler.schedule`
+#      `vllm.v1.core.sched.scheduler.Scheduler.make_spec_decoding_stats`
+#      `vllm.v1.core.sched.scheduler.Scheduler.get_grammar_bitmask`
+#    Why:
+#       Tree spec decode schedules ``budget`` draft nodes, which can exceed
+#       ``num_speculative_tokens`` (tree depth). Upstream ``observe_draft``
+#       indexes per-position lists of length ``num_speculative_tokens``, so
+#       ``budget > num_speculative_tokens`` raises IndexError in
+#       ``Scheduler.make_spec_decoding_stats``.
+#    How:
+#       Only an enabled tree installs the engine hook. It binds scheduling,
+#       metrics and root-only grammar behavior to the tree scheduler instance.
+#       Count all accepted and drafted nodes while clamping per-position updates
+#       to chain depth. During async scheduling, reserve tree-width padding but
+#       restore the configured draft depth after each schedule call.
+#    Future Plan:
+#       Remove this patch when upstream tree spec owns both scheduler query
+#       width and metrics for ``budget > num_speculative_tokens``.
+#
 # ** 19. File: platform/patch_speculative_config.py**
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #   1. `vllm.config.speculative.SpeculativeConfig.hf_config_override`

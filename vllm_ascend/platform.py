@@ -62,7 +62,8 @@ from vllm_ascend.utils import (
 
 if TYPE_CHECKING:
     from vllm.config import ModelConfig, VllmConfig
-    from vllm.utils import FlexibleArgumentParser
+    # vLLM 0.30.0 does not re-export the parser from vllm.utils.
+    from vllm.utils.argparse_utils import FlexibleArgumentParser
     from vllm_ascend.ascend_config import AscendConfig
 else:
     ModelConfig = None
@@ -560,6 +561,7 @@ class NPUPlatform(Platform):
             logger.warning("Model config is missing. Skipping Ascend-specific config updates.")
             return
 
+        # Keep post1 validation; the newer DeepSeek compressor helper is absent in vLLM 0.30.0.
         _validate_model_runner_config(vllm_config)
         cls._validate_indexer_pp_config(vllm_config)
 
@@ -1725,6 +1727,12 @@ def _get_reduced_cg_cap(vllm_config: VllmConfig) -> int | None:
     speculative_config = getattr(vllm_config, "speculative_config", None)
     if speculative_config and speculative_config.num_speculative_tokens:
         decode_query_len += speculative_config.num_speculative_tokens
+        tree_options = (getattr(vllm_config, "additional_config", None) or {}).get("tree_spec_config") or {}
+        if tree_options.get("enabled", False) and tree_options.get("budget") and tree_options.get("topk"):
+            from vllm_ascend.worker.v2.spec_decode.tree.shape import TreeShape
+
+            # Platform defaults precede AscendConfig initialization; keep the post1 cap for implicit sizes.
+            decode_query_len = TreeShape.from_config(vllm_config).target_query_len
 
     return min(max_num_seqs * decode_query_len, 512)
 
