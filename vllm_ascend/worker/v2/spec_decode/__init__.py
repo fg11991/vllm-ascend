@@ -44,6 +44,11 @@ def init_speculator(
 
         return ExtractHiddenStatesSpeculator(vllm_config, device)
     if speculative_config.use_dspark():
+        # post1 validates the Qwen-only tree scope before the runner is constructed.
+        if dflash_tree_spec_enabled(vllm_config) and _is_tree_dspark(speculative_config):
+            from vllm_ascend.worker.v2.spec_decode.tree.speculator import AscendTreeSpeculator
+
+            return AscendTreeSpeculator(vllm_config, device)
         from vllm_ascend.worker.v2.spec_decode.dspark.speculator import (
             AscendDSparkSpeculator,
         )

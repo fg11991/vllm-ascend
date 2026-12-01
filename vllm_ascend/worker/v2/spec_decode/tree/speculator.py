@@ -271,14 +271,22 @@ class AscendTreeSpeculator(AscendDFlashSpeculator):
 
             from vllm_ascend.models.qwen3_dspark import process_weight
             from vllm_ascend.utils import get_rotation_matrix, get_rotation_path
+            from vllm_ascend.worker.v2.spec_decode.pcp_utils import disable_profiling_chunk_for_draft
 
-            model = load_dspark_model(target_model, self.vllm_config)
-            rotation_path = get_rotation_path(self.vllm_config)
-            if rotation_path is not None and hasattr(model.model, "fc"):
-                rotation_weight = get_rotation_matrix(rotation_path)
-                fc = model.model.fc
-                with torch.no_grad():
-                    fc.weight.data.copy_(process_weight(fc.weight.data.cpu(), rotation_weight))
+            # Preserve post1 Qwen weight alignment and materialized auxiliary capture.
+            with disable_profiling_chunk_for_draft(self.vllm_config):
+                model = load_dspark_model(target_model, self.vllm_config)
+            if hasattr(model, "post_process"):
+                model.post_process(self.vllm_config)
+            else:
+                rotation_path = get_rotation_path(self.vllm_config)
+                if rotation_path is not None and hasattr(model.model, "fc"):
+                    rotation_weight = get_rotation_matrix(rotation_path)
+                    fc = model.model.fc
+                    with torch.no_grad():
+                        fc.weight.data.copy_(process_weight(fc.weight.data.cpu(), rotation_weight))
+            if hasattr(model, "configure_target_aux_hidden_capture"):
+                model.configure_target_aux_hidden_capture(target_model)
             return model
         if "DFlash2DraftModel" in self.draft_model_config.architectures and not self.speculative_config.enforce_eager:
             from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
@@ -404,6 +412,8 @@ class AscendTreeSpeculator(AscendDFlashSpeculator):
         return torch.from_numpy(out)
 
     def build_draft_attn_metadatas(self, num_reqs_padded, seq_lens_cpu_upper_bound):
+        # vLLM 0.30 rebuilds draft metadata from run_fullgraph, not the replay hook below.
+        self._draft_graph_used = True
         if not self._dsv4_dspark_draft:
             return super().build_draft_attn_metadatas(num_reqs_padded, seq_lens_cpu_upper_bound)
         from vllm_ascend.worker.v2.attn_utils import (
@@ -511,7 +521,8 @@ class AscendTreeSpeculator(AscendDFlashSpeculator):
         next_prefill_tokens: torch.Tensor,
         temperature: torch.Tensor,
         seeds: torch.Tensor,
-        dp_sync_state: Any = None,
+        # vLLM 0.30's runner calls propose with the dp_sync keyword.
+        dp_sync: Any = None,
         dummy_run: bool = False,
         skip_attn_for_dummy_run: bool = False,
         mm_inputs: tuple[list[torch.Tensor], torch.Tensor] | None = None,
@@ -561,7 +572,7 @@ class AscendTreeSpeculator(AscendDFlashSpeculator):
                 # the wrapper. Skip AscendDFlashSpeculator.propose so it cannot
                 # reinstall the wrapper and drop the DSA positions/is_prefilling.
                 self.input_batch = input_batch
-                sync_state = dp_sync_state
+                sync_state = dp_sync
                 if dummy_run and skip_attn_for_dummy_run:
                     sync_state = None
                 seq_np = None
@@ -603,7 +614,6 @@ class AscendTreeSpeculator(AscendDFlashSpeculator):
                         skip_attn_for_dummy_run,
                         mm_inputs,
                         is_profile=is_profile,
-                        num_speculative_tokens=num_speculative_tokens,
                     )
             else:
                 tokens = super().propose(
@@ -618,12 +628,11 @@ class AscendTreeSpeculator(AscendDFlashSpeculator):
                     next_prefill_tokens,
                     temperature,
                     seeds,
-                    dp_sync_state,
+                    dp_sync,
                     dummy_run,
                     skip_attn_for_dummy_run,
                     mm_inputs,
                     is_profile=is_profile,
-                    num_speculative_tokens=num_speculative_tokens,
                 )
             # FULL replay only runs draft forward; tree construction has its own graph.
             if not dummy_run:
@@ -697,9 +706,7 @@ class AscendTreeSpeculator(AscendDFlashSpeculator):
             self.kv_cache_config,
             self.max_model_len,
             causal=self._group_causal,
-            # Tree stages context eagerly in _prepare_graph_replay; the draft
-            # graph must keep capturing only the parallel query forward.
-            prepare_forward=lambda num_reqs, attn_metadata: None,
+            # The 0.30 graph API takes no prepare_forward; it captures the query directly.
             progress_bar_desc=f"Capturing {self._speculator_name.lower()} CUDA graphs",
         )
         for _ in self.query_cudagraph_manager.graphs.keys() - existing_draft_graphs:
