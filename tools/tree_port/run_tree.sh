@@ -18,7 +18,7 @@ fi
 # Tree and chain share the draft, allocation and async-scheduling settings.
 # See run_chain.sh for the V2 chain control and set request temperature to 0.
 export TREE_PORT_PRE_PORT=0
-export TREE_PORT_LOG_NAME="tree_topk${topk}_budget${budget}"
+export TREE_PORT_LOG_NAME="${TREE_PORT_LOG_NAME:-tree_topk${topk}_budget${budget}}"
 export TREE_PORT_MATCH_CACHE=1
 export TREE_PORT_GREEDY_TARGET=1
 # The target needs a tree mask; draft-only FA4 remains enabled by run_chain.sh.
