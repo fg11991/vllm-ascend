@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import os
 from functools import wraps
 
 from vllm.exceptions import VLLMValidationError
@@ -9,9 +10,33 @@ from vllm_ascend.attention.tree_spec import tree_spec_enabled
 
 
 def _validate_tree_temperature(params) -> None:
-    if isinstance(params, SamplingParams) and params.temperature > 0:
+    if not isinstance(params, SamplingParams) or params.temperature <= 0:
+        return
+    if os.getenv("VLLM_ASCEND_ENABLE_TREE_SAMPLING") != "1":
         raise VLLMValidationError(
             "Tree verification currently supports only temperature 0.",
+            parameter="temperature",
+            value=params.temperature,
+        )
+    if (
+        params.presence_penalty != 0
+        or params.frequency_penalty != 0
+        or params.repetition_penalty != 1
+        or params.min_tokens
+        or params.bad_words
+        or params.allowed_token_ids
+        or params.logit_bias
+        or params.min_p
+        or params.top_k > 0
+        or params.logprobs is not None
+        or params.prompt_logprobs is not None
+        or params.logprob_token_ids is not None
+        or params.structured_outputs is not None
+        or params.thinking_token_budget is not None
+        or params.extra_args
+    ):
+        raise VLLMValidationError(
+            "Stochastic tree verification supports temperature and top-p without other logits processors or logprobs.",
             parameter="temperature",
             value=params.temperature,
         )

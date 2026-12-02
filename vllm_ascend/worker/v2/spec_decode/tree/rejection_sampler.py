@@ -1,3 +1,5 @@
+import os
+
 import torch
 from vllm.v1.worker.gpu.input_batch import InputBatch
 from vllm.v1.worker.gpu.metrics.logits import get_num_nans
@@ -102,11 +104,12 @@ def greedy_tree_reject_torch(
 
 
 class TreeRejectionSampler(RejectionSampler):
-    """Greedy tree verification with shared accepted-path result buffers."""
+    """Tree verification with shared accepted-path result buffers."""
 
     def __init__(self, sampler, spec_config, device: torch.device, *, preserve_tree_path: bool = False):
         super().__init__(sampler, spec_config, device)
         self.device = device
+        self.sample_target = os.getenv("VLLM_ASCEND_ENABLE_TREE_SAMPLING") == "1"
         self.preserve_tree_path = preserve_tree_path
         self.acceptance: TreeAcceptance | None = None
         self.path_node_ids: torch.Tensor | None = None
@@ -128,6 +131,49 @@ class TreeRejectionSampler(RejectionSampler):
             active=torch.empty(num_reqs, dtype=torch.bool, device=device),
         )
         self._sampled_buf = torch.empty((num_reqs, self.num_speculative_steps + 1), dtype=torch.long, device=device)
+
+    def _target_token_ids(self, logits: torch.Tensor, input_batch: InputBatch) -> torch.Tensor:
+        if not self.sample_target:
+            return logits.argmax(dim=-1)
+        states = self.sampler.sampling_states
+        stochastic = states.temperature.np[input_batch.idx_mapping_np] > 0
+        if not stochastic.any():
+            return logits.argmax(dim=-1)
+
+        # Use model positions for the native RNG. Siblings share a position,
+        # and descent visits only one of them after earlier draws.
+        expanded = input_batch.expanded_idx_mapping
+        indices = input_batch.logits_indices
+        request_ids = input_batch.idx_mapping
+        request_ids_np = input_batch.idx_mapping_np
+        local_pos = input_batch.expanded_local_pos
+        if not stochastic.all():
+            # Keep the greedy rows out of the native processors as well.
+            greedy = logits.argmax(dim=-1)
+            temperatures = states.temperature.gpu
+            rows = (temperatures[expanded.long()] > 0).nonzero(as_tuple=True)[0]
+            requests = (temperatures[request_ids.long()] > 0).nonzero(as_tuple=True)[0]
+            logits = logits[rows]
+            expanded = expanded[rows]
+            indices = indices[rows]
+            request_ids = request_ids[requests]
+            request_ids_np = request_ids_np[stochastic]
+            local_pos = local_pos[rows]
+        else:
+            rows = None
+        sampled, _ = self.sampler.sample(
+            logits,
+            expanded,
+            request_ids,
+            request_ids_np,
+            input_batch.positions[indices],
+            input_batch.input_ids[indices],
+            local_pos,
+        )
+        if rows is not None:
+            greedy[rows] = sampled
+            return greedy
+        return sampled
 
     def __call__(
         self,
@@ -179,7 +225,7 @@ class TreeRejectionSampler(RejectionSampler):
             # The vLLM 0.30 grammar supplies the valid root mask only; do not accept unverified children.
             verified_nodes = verified_nodes.masked_fill(grammar_rows, 0)
         sampled = self._sampled_buf[:num_reqs]
-        greedy_tree_reject(tree, logits.argmax(dim=-1), cu, verified_nodes, sampled, acceptance)
+        greedy_tree_reject(tree, self._target_token_ids(logits, input_batch), cu, verified_nodes, sampled, acceptance)
         num_rejected = torch.where(acceptance.active, num_logits - acceptance.num_sampled, 0).to(torch.int32)
         self.acceptance = acceptance
         self.path_node_ids = acceptance.path_node_ids
