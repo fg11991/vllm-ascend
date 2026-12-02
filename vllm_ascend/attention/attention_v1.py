@@ -52,7 +52,7 @@ from vllm_ascend.attention.context_parallel.common_cp import (
     get_pcp_num_replicated_tokens,
     is_pcp_decode_sharding_enabled,
 )
-from vllm_ascend.attention.fia_cache import call_fia_with_virtual_pages
+from vllm_ascend.attention.fia_cache import call_fia_with_virtual_pages, prepare_fia_cache
 from vllm_ascend.attention.tree_spec import (
     GqaTreeSpecAdapter,
     tree_decode_threshold,
@@ -943,21 +943,25 @@ class AscendAttentionBackendImpl(AttentionImpl):
             actual_seq_lengths_kv = list(actual_seq_lengths_kv[:num_decodes])
         bt = block_table[:num_decodes] if block_table is not None else None
         paged_kwargs = None
+        virtual_pages = False
         if bt is not None and key.ndim == value.ndim == 3 and (not key.is_contiguous() or not value.is_contiguous()):
-            # Hybrid Attention/Mamba groups share physical block ownership.
-            # Keep that pool intact and gather only this descriptor's pages.
-            dense_key = key.new_empty((bt.numel(), *key.shape[1:]))
-            dense_value = value.new_empty((bt.numel(), *value.shape[1:]))
-            dense_bt = torch.arange(bt.numel(), dtype=bt.dtype, device=bt.device).view_as(bt)
-            paged_kwargs = dict(
-                key=key,
-                value=value,
-                block_table=bt,
-                dense_key=dense_key,
-                dense_value=dense_value,
-                dense_block_table=dense_bt,
-            )
-            key, value, bt = dense_key, dense_value, dense_bt
+            # Probe the layout without recording a device table remap here.
+            probe_table = torch.empty(0, dtype=bt.dtype, device="cpu")
+            virtual_key, _, _ = prepare_fia_cache(key, value, probe_table)
+            virtual_pages = virtual_key is not key
+            if not virtual_pages:
+                dense_key = key.new_empty((bt.numel(), *key.shape[1:]))
+                dense_value = value.new_empty((bt.numel(), *value.shape[1:]))
+                dense_bt = torch.arange(bt.numel(), dtype=bt.dtype, device=bt.device).view_as(bt)
+                paged_kwargs = dict(
+                    key=key,
+                    value=value,
+                    block_table=bt,
+                    dense_key=dense_key,
+                    dense_value=dense_value,
+                    dense_block_table=dense_bt,
+                )
+                key, value, bt = dense_key, dense_value, dense_bt
         else:
             key = key.contiguous()
             value = value.contiguous()
@@ -980,15 +984,21 @@ class AscendAttentionBackendImpl(AttentionImpl):
             "pre_tokens": SWA_INT_MAX,
             "next_tokens": SWA_INT_MAX,
         }
+        workspace_query = torch_npu._npu_fused_infer_attention_score_get_max_workspace
+        operation = torch_npu.npu_fused_infer_attention_score.out
+        if virtual_pages:
+            # The provider supplies logical IDs again when replay binds a new table.
+            workspace_query = partial(call_fia_with_virtual_pages, workspace_query)
+            operation = partial(call_fia_with_virtual_pages, operation)
+        elif paged_kwargs is not None:
+            operation = _tree_fia_paged_cache_out
         workspace = get_capture_resource(
-            (_FIA_WORKSPACE_KEY, "tree"),
-            lambda: torch_npu._npu_fused_infer_attention_score_get_max_workspace(**kwargs),
+            (_FIA_WORKSPACE_KEY, "tree", virtual_pages),
+            lambda: workspace_query(**kwargs),
             self._use_max_workspace_for_fia_graph,
         )
         op_kwargs = {**kwargs, "workspace": workspace, "out": [fia_output, softmax_lse]}
-        operation = torch_npu.npu_fused_infer_attention_score.out
         if paged_kwargs is not None:
-            operation = _tree_fia_paged_cache_out
             op_kwargs.update(paged_kwargs)
         register_task(operation, op_kwargs, TreeFIAParamProvider(self._layer_name, num_decodes, q_len))
         return output.view(num_tokens, self.num_heads, self.head_size), num_tokens
@@ -1359,9 +1369,18 @@ class AscendAttentionBackendImpl(AttentionImpl):
         else:
             kv_lens = list(actual_seq_lengths_kv[:num_decodes])
         bt = block_table[:num_decodes] if block_table is not None else None
-        if bt is not None and key.ndim == value.ndim == 3 and (not key.is_contiguous() or not value.is_contiguous()):
-            # Capture warmup executes this eager path before the graph path's
-            # bounded gather. Avoid FIA materializing the entire hybrid pool.
+        virtual_pages = False
+        if use_bsnd:
+            virtual_key, virtual_value, virtual_bt = prepare_fia_cache(key, value, bt)
+            virtual_pages = virtual_key is not key
+            key, value, bt = virtual_key, virtual_value, virtual_bt
+        if (
+            not virtual_pages
+            and bt is not None
+            and key.ndim == value.ndim == 3
+            and (not key.is_contiguous() or not value.is_contiguous())
+        ):
+            # Keep the explicit dense fallback for layouts without virtual pages.
             from vllm_ascend.ops.triton.spec_decode.tree.kv_transport import gather_tree_cache_rows
 
             dense_key = key.new_empty((bt.numel(), *key.shape[1:]))
