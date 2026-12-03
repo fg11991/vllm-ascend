@@ -12,7 +12,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import os
+
 import torch
+
+from vllm_ascend import envs as envs_ascend
 
 from vllm_ascend.attention.tree_spec import (
     dummy_tree_mask_for_capture,
@@ -103,6 +107,13 @@ class AttentionMaskBuilder:
         # this buffer; do not return a temporary cat/contiguous tensor.
         self._tree_fia_bsnd: torch.Tensor | None = None
         self._tree_mask_done: tuple | None = None
+        self._tree_mask_use_host_seq_lens = envs_ascend.VLLM_ASCEND_TREE_MASK_HOST_SEQ_LENS
+        self._tree_mask_validate_host_seq_lens = envs_ascend.VLLM_ASCEND_TREE_MASK_VALIDATE_HOST_SEQ_LENS
+        self._tree_mask_decode_steps = 0
+        self._tree_mask_checked_steps = 0
+        self._tree_mask_checked_full_steps = 0
+        self._tree_mask_checked_rows = 0
+        self._tree_mask_fallback_steps = 0
 
     def configure_tree_mask(
         self, max_num_decode: int, query_len: int, kv_len: int
@@ -250,6 +261,58 @@ class AttentionMaskBuilder:
 
         return self.get_splitfuse_attn_mask()
 
+    def _validate_tree_mask_host_seq_lens(
+        self, common_metadata, seq_lens, mirror, num_mask, num_decode, query_len,
+    ) -> None:
+        prefill = getattr(common_metadata, "is_prefilling", None)
+        real_decode = (
+            seq_lens.device.type != "cpu"
+            and num_mask == num_decode > 0
+            and getattr(common_metadata, "num_actual_tokens", None) == num_decode * query_len
+            and prefill is not None
+            and prefill.device.type == "cpu"
+            and prefill.shape[0] >= num_decode
+            and not bool(prefill[:num_decode].any())
+        )
+        if real_decode:
+            self._tree_mask_decode_steps += 1
+        if mirror is not None:
+            expected = seq_lens[:num_mask].detach().cpu()
+            if not torch.equal(mirror, expected):
+                different = (mirror != expected).nonzero(as_tuple=True)[0].tolist()
+                message = (
+                    f"V5_E5_MASK_MIRROR event=mismatch pid={os.getpid()} device={seq_lens.device} "
+                    f"decode_step={self._tree_mask_decode_steps} real_decode={real_decode} "
+                    f"different_rows={different} host={mirror.tolist()} device_values={expected.tolist()}"
+                )
+                print(message, flush=True)
+                raise RuntimeError(message)
+        if not real_decode:
+            return
+        if mirror is None:
+            self._tree_mask_fallback_steps += 1
+        else:
+            self._tree_mask_checked_steps += 1
+            self._tree_mask_checked_rows += num_mask
+            at_max_residency = self._tree_spec_caps is not None and num_decode == self._tree_spec_caps[0]
+            if at_max_residency:
+                self._tree_mask_checked_full_steps += 1
+        if (
+            self._tree_mask_decode_steps == 1
+            or self._tree_mask_decode_steps % 100 == 0
+            or (mirror is None and self._tree_mask_fallback_steps == 1)
+            or (mirror is not None and at_max_residency and self._tree_mask_checked_full_steps == 2000)
+        ):
+            event = "fallback" if mirror is None else "match"
+            print(
+                f"V5_E5_MASK_MIRROR event={event} pid={os.getpid()} device={seq_lens.device} "
+                f"decode_step={self._tree_mask_decode_steps} checked_steps={self._tree_mask_checked_steps} "
+                f"checked_full_residency_steps={self._tree_mask_checked_full_steps} "
+                f"checked_rows={self._tree_mask_checked_rows} fallback_steps={self._tree_mask_fallback_steps} "
+                f"rows={num_mask} query_width={query_len}",
+                flush=True,
+            )
+
     def get_tree_attention_mask(self, tree_visibility: torch.Tensor,
                                 seq_lens: torch.Tensor,
                                 num_decode,
@@ -261,14 +324,27 @@ class AttentionMaskBuilder:
         if max_caps is not None:
             query_len = max(query_len, max_caps[1])
         num_mask = min(num_decode, tree_visibility.shape[0], seq_lens.shape[0])
-        # seq_lens is host metadata (CPU). Caps already cover max_model_len.
+        # The target builder may pass device sequence lengths. Only the exact
+        # runner-owned public host mirror is interchangeable for mask writes.
+        mask_seq_lens = seq_lens
+        mirror = None
+        if (
+            (self._tree_mask_use_host_seq_lens or self._tree_mask_validate_host_seq_lens)
+            and not for_capture
+            and getattr(common_attn_metadata, "seq_lens_host_exact", False)
+        ):
+            host = common_attn_metadata.seq_lens_cpu
+            if host is not None and host.device.type == "cpu" and host.ndim == 1 and host.shape[0] >= num_mask:
+                mirror = host[:num_mask]
+                if self._tree_mask_use_host_seq_lens:
+                    mask_seq_lens = mirror
         if max_caps is not None:
             kv_len = max_caps[2]
             alloc_b = max(num_decode, max_caps[0])
             alloc_q = max(query_len, max_caps[1])
             alloc_kv = kv_len
         else:
-            kv_len = align_up(int(seq_lens[:num_mask].max()), 128)
+            kv_len = align_up(int(mask_seq_lens[:num_mask].max()), 128)
             alloc_b, alloc_q, alloc_kv = num_decode, query_len, kv_len
         # Paged FIA custom mask is (B, 1, Q_S, KV_S). A 3D (B, Q, Kv) tensor
         # looks like (Q, Kv) at bs=1 but shares the leading request's mask at bs>1.
@@ -305,12 +381,16 @@ class AttentionMaskBuilder:
             and done[5] == seq_lens.data_ptr()
         ):
             return attn_mask
+        if self._tree_mask_validate_host_seq_lens and not for_capture:
+            self._validate_tree_mask_host_seq_lens(
+                common_attn_metadata, seq_lens, mirror, num_mask, num_decode, query_len
+            )
         # The upstream 64x128 Triton tile exceeds the post1 910B3 compiler's UB.
         # Use the upstream tensor fallback until a compatible tile is validated.
         attn_mask.fill_(True)
         for i in range(num_mask):
             req_mask = attn_mask[i, 0]
-            prev_kv_len = int(seq_lens[i]) - query_len
+            prev_kv_len = int(mask_seq_lens[i]) - query_len
             # A padded request has no logical prefix or tree nodes to expose.
             if prev_kv_len < 0:
                 continue

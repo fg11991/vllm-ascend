@@ -167,6 +167,10 @@ env_variables: dict[str, Callable[[], Any]] = {
     # default so backend and snapshot changes can be validated independently.
     # Valid values: 0 (default), 1. Not sensitive.
     "VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC": lambda: _strict_binary_env("VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC"),
+    # Reuse the exact MRV2 Qwen target host lengths for tree-mask writes.
+    "VLLM_ASCEND_TREE_MASK_HOST_SEQ_LENS": lambda: _strict_binary_env("VLLM_ASCEND_TREE_MASK_HOST_SEQ_LENS"),
+    # Compare the host mirror against the live device lengths before mask writes.
+    "VLLM_ASCEND_TREE_MASK_VALIDATE_HOST_SEQ_LENS": lambda: _strict_binary_env("VLLM_ASCEND_TREE_MASK_VALIDATE_HOST_SEQ_LENS"),
 }
 
 # end-env-vars-definition

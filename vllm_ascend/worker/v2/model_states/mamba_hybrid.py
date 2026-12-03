@@ -39,6 +39,7 @@ from vllm.v1.worker.mamba_utils import (
 )
 from vllm.v1.worker.utils import AttentionGroup
 
+from vllm_ascend import envs as envs_ascend
 from vllm_ascend.worker.v2.attn_utils import build_attn_metadata
 from vllm_ascend.worker.v2.input_batch import AscendInputBatch
 from vllm_ascend.worker.v2.model_states.default import AscendModelState
@@ -684,6 +685,13 @@ class AscendMambaHybridModelState(MambaHybridModelState, AscendModelState):
         tree_kwargs = {}
         if tree_slots is not None:
             tree_kwargs["tree_visibility"] = getattr(input_batch, "tree_visibility", None)
+            if (
+                (envs_ascend.VLLM_ASCEND_TREE_MASK_HOST_SEQ_LENS
+                 or envs_ascend.VLLM_ASCEND_TREE_MASK_VALIDATE_HOST_SEQ_LENS)
+                and not for_capture
+                and not input_batch.is_dummy
+            ):
+                tree_kwargs["seq_lens_host_exact"] = getattr(input_batch, "seq_lens_host_exact", False)
         self.attn_metadata = build_attn_metadata(
             attn_groups=self._target_attention_groups(attn_groups),
             num_reqs=num_reqs,
