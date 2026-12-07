@@ -1589,6 +1589,51 @@ def _setup_worker_and_scheduler(
                 "vllm_ascend.core.batch_job_aware_scheduler.BatchJobAwareScheduler"
             )
 
+    _setup_dspark_phase_scheduler(vllm_config, scheduler_config)
+
+
+def _setup_dspark_phase_scheduler(vllm_config: VllmConfig, ascend_scheduler_config) -> None:
+    from vllm_ascend.worker.v2.spec_decode.dspark.av_config import (
+        GRAPH_MODE_RAGGED,
+        adaptive_verification_enabled,
+        av_graph_mode,
+        phase_verify_widths,
+    )
+
+    widths = phase_verify_widths(vllm_config)
+    if widths is None:
+        return
+
+    spec = vllm_config.speculative_config
+    if (
+        not vllm_config.use_v2_model_runner
+        or spec is None
+        or spec.method != "dspark"
+        or spec.num_speculative_tokens != 7
+        or not adaptive_verification_enabled(vllm_config)
+        or av_graph_mode() != GRAPH_MODE_RAGGED
+    ):
+        raise ValueError("dspark_phase_verify requires MRV2, DSpark K=7, and Ascend ragged adaptive verification.")
+
+    scheduler = vllm_config.scheduler_config
+    phase_scheduler = "vllm_ascend.core.dspark_phase_scheduler.DSparkPhaseAsyncScheduler"
+    if (
+        not scheduler.async_scheduling
+        or ascend_scheduler_config.enable_balance_scheduling
+        or scheduler.scheduler_cls not in (None, phase_scheduler)
+    ):
+        raise ValueError("dspark_phase_verify requires the default async scheduling configuration.")
+
+    if widths[0] != widths[1] and (
+        vllm_config.structured_outputs_config.reasoning_parser != "qwen3"
+        or vllm_config.model_config.skip_tokenizer_init
+    ):
+        raise ValueError(
+            "Unequal dspark_phase_verify widths require --reasoning-parser qwen3 and an initialized tokenizer."
+        )
+
+    scheduler.scheduler_cls = phase_scheduler
+
 
 def _validate_sfa_dcp_kv_sp(vllm_config: VllmConfig) -> None:
     parallel_config = vllm_config.parallel_config

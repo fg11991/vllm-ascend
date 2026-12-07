@@ -14,8 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from functools import wraps
+
 import vllm.v1.engine.core as _engine_core_mod
-from vllm.v1.engine.core import EngineCoreProc
+from vllm.v1.engine.core import EngineCore, EngineCoreProc
 
 from vllm_ascend.ascend_config import init_ascend_config
 from vllm_ascend.patch.platform.patch_balance_schedule import BalanceDPEngineCoreProc, _balance_scheduling_enabled
@@ -23,10 +25,22 @@ from vllm_ascend.patch.platform.patch_dyntra_lb_core import DyntraLBDPEngineCore
 from vllm_ascend.patch.platform.patch_dyntra_lb_core import _print_rank_0 as dyntra_print_rank_0
 from vllm_ascend.patch.platform.patch_pp_mtp import _patch_engine_core as pp_mtp_patch_post_step
 from vllm_ascend.patch.platform.patch_profiling_chunk import _apply_profiling_patches
+from vllm_ascend.worker.v2.spec_decode.dspark.av_config import phase_verify_widths
 
 _PATCHED = False
 
 _OriginalRunEngineCore = EngineCoreProc.run_engine_core
+_original_preprocess_add_request = EngineCore.preprocess_add_request
+
+
+@wraps(_original_preprocess_add_request)
+def _preprocess_add_request(self, request):
+    req, current_wave = _original_preprocess_add_request(self, request)
+    widths = phase_verify_widths(self.vllm_config)
+    if widths is not None and widths[0] != widths[1]:
+        # Ordinary requests drop these kwargs when converted from EngineCoreRequest.
+        req._dspark_reasoning_parser_kwargs = request.reasoning_parser_kwargs or {}
+    return req, current_wave
 
 
 def _patch_dp_engine_core_proc(vllm_config, dp_rank: int):
@@ -64,6 +78,7 @@ def _apply_patch() -> None:
 
     # Patch EngineCore.post_step
     pp_mtp_patch_post_step()
+    EngineCore.preprocess_add_request = _preprocess_add_request
     # Patch EngineCoreProc.run_engine_core
     # And in _run_engine_core_patch_func:
     # 1. Patch EngineCore.__init__ by _apply_profiling_patches

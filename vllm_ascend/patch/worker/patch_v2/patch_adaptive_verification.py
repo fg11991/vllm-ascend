@@ -8,7 +8,7 @@ from vllm.config import get_current_vllm_config
 from vllm.v1.worker.gpu.spec_decode import adaptive_verification
 
 import vllm_ascend.envs as envs_ascend
-from vllm_ascend.worker.v2.spec_decode.dspark.av_config import adaptive_verification_enabled
+from vllm_ascend.worker.v2.spec_decode.dspark.av_config import adaptive_verification_enabled, phase_verify_widths
 
 
 def _index_fill(tensor, dim, index, value):
@@ -75,6 +75,7 @@ def _maybe_create_adaptive_verification_manager(**kwargs):
             kwargs["query_start_loc"],
             kwargs["num_bonus_tokens"],
             kwargs["max_total_logits"],
+            scheduled_only=phase_verify_widths(config) is not None,
         )
 
     return _original_factory(**kwargs)

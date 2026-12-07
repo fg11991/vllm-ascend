@@ -49,6 +49,16 @@ def av_graph_pins_gdn_axis() -> bool:
     return envs_ascend.VLLM_ASCEND_DSPARK_GDN_FIXED_AXIS
 
 
+def phase_verify_widths(config) -> tuple[int, int] | None:
+    """Fixed reasoning and answer draft widths for the MRV2 phase experiment."""
+    value = (getattr(config, "additional_config", None) or {}).get("dspark_phase_verify")
+    if value is None:
+        return None
+    if value not in ("7/7", "5/5", "5/7", "4/4", "4/7"):
+        raise ValueError("dspark_phase_verify must be one of '7/7', '5/5', '5/7', '4/4', or '4/7'")
+    return int(value[0]), int(value[2])
+
+
 def av_enabled_in_config(config) -> bool:
     """Whether the config asks for DSpark adaptive verification at all."""
     spec = getattr(config, "speculative_config", None)

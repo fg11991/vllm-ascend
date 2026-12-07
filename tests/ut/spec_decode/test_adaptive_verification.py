@@ -1050,7 +1050,7 @@ def test_factory_preserves_ordinary_path_and_selects_renamed_manager(monkeypatch
     fallback = object()
     calls = []
     implementation = types.ModuleType(f"{PKG}.adaptive_verification")
-    implementation.AscendAdaptiveVerificationManager = lambda *args: calls.append(args) or "ascend"
+    implementation.AscendAdaptiveVerificationManager = lambda *args, **kwargs: calls.append((args, kwargs)) or "ascend"
     monkeypatch.setitem(sys.modules, implementation.__name__, implementation)
     config = object()
     envs = SimpleNamespace(VLLM_ASCEND_DSPARK_EAGER_UPSTREAM_AV=False)
@@ -1059,6 +1059,7 @@ def test_factory_preserves_ordinary_path_and_selects_renamed_manager(monkeypatch
         "_original_factory": lambda **kwargs: fallback,
         "get_current_vllm_config": lambda: config,
         "adaptive_verification_enabled": lambda cfg: cfg is config,
+        "phase_verify_widths": lambda cfg: None,
     }
     exec(compile(ast.Module(body=[factory], type_ignores=[]), str(source), "exec"), namespace)
     create = namespace["_maybe_create_adaptive_verification_manager"]
@@ -1071,7 +1072,10 @@ def test_factory_preserves_ordinary_path_and_selects_renamed_manager(monkeypatch
         max_total_logits=16,
     )
     assert create(**kwargs) == "ascend"
-    assert calls == [("states", "qsl", 1, 16)]
+    assert calls == [(("states", "qsl", 1, 16), {"scheduled_only": False})]
+    namespace["phase_verify_widths"] = lambda cfg: (5, 7)
+    assert create(**kwargs) == "ascend"
+    assert calls[-1] == (("states", "qsl", 1, 16), {"scheduled_only": True})
     assert create(**kwargs, vllm_config=object()) is fallback
     envs.VLLM_ASCEND_DSPARK_EAGER_UPSTREAM_AV = True
     with pytest.raises(ValueError, match="requires an AV-enabled speculator"):

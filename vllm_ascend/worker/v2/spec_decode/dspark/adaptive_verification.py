@@ -46,7 +46,7 @@ def _synthetic_verify_curve(max_batch_tokens: int) -> list[tuple[int, float]]:
 
 
 class AscendAdaptiveVerificationManager(AdaptiveVerificationManager):
-    def __init__(self, req_states, query_start_loc, num_bonus_tokens, max_total_logits):
+    def __init__(self, req_states, query_start_loc, num_bonus_tokens, max_total_logits, *, scheduled_only=False):
         # Deliberately not calling super().__init__: it allocates torch.cuda copy
         # streams/events that are not guaranteed to be NPU streams on the v2 path.
         # Replicate the stream-free attributes the inherited budget methods read.
@@ -57,6 +57,21 @@ class AscendAdaptiveVerificationManager(AdaptiveVerificationManager):
         self.query_start_loc = query_start_loc
         self._cudagraph_limit = 0
         self._batch_budget = None
+        self._scheduled_only = scheduled_only
+        device = req_states.device
+        max_num_reqs = req_states.max_num_reqs
+        self._batch_draft_capacity = torch.empty(max_num_reqs, dtype=torch.int32, device=device)
+        self._num_non_draft_tokens = torch.empty_like(query_start_loc[:-1])
+        self._cu_num_logits = torch.empty_like(query_start_loc)
+        if scheduled_only:
+            # The scheduler already picked the exact draft prefix. The sampler
+            # needs all verification logits to fit into a single chunk.
+            if max_num_reqs * (self.num_speculative_steps + num_bonus_tokens) > max_total_logits:
+                raise ValueError("dspark_phase_verify exceeds the sampler logit capacity; lower max_num_seqs")
+            self._profiles_cost = False
+            logger.info("DSpark phase verification uses scheduled widths with ragged graph metadata")
+            return
+
         # With no graph mode there is nothing to time: every step runs eager, and
         # the measured curve would be flat in Q, which is a cost table that cannot
         # inform any trimming decision. Under a graph mode the inherited profiling
@@ -66,8 +81,6 @@ class AscendAdaptiveVerificationManager(AdaptiveVerificationManager):
         # Rows repaired since the last aggregation window closed.
         self._untrusted_rows = 0
 
-        device = req_states.device
-        max_num_reqs = req_states.max_num_reqs
         # Upstream leaves this uninitialised and relies on add_request to seed
         # each slot. Fill it with the neutral value instead: the ranking kernel
         # reads the whole buffer's rows for the batch's slots, and a neutral
@@ -76,9 +89,6 @@ class AscendAdaptiveVerificationManager(AdaptiveVerificationManager):
         self._confidence_probs = torch.full(
             (max_num_reqs, self.num_speculative_steps), 1.0, dtype=torch.float32, device=device
         )
-        self._batch_draft_capacity = torch.empty(max_num_reqs, dtype=torch.int32, device=device)
-        self._num_non_draft_tokens = torch.empty_like(query_start_loc[:-1])
-        self._cu_num_logits = torch.empty_like(query_start_loc)
         # Two slots to match the upstream stale-buffer indexing; the synchronous
         # recorder only ever writes slot 0, but add_request/get_num_tokens read
         # through self._stale_idx.
@@ -167,13 +177,26 @@ class AscendAdaptiveVerificationManager(AdaptiveVerificationManager):
             return False
         return True
 
+    def get_num_tokens(self, num_tokens_per_req, draft_tokens) -> int:
+        if not self._scheduled_only:
+            return super().get_num_tokens(num_tokens_per_req, draft_tokens)
+
+        drafts = {req_id: len(draft_tokens.get(req_id, ())) for req_id in num_tokens_per_req}
+        non_drafts = {req_id: count - drafts[req_id] for req_id, count in num_tokens_per_req.items()}
+        self._batch_budget = (drafts, non_drafts, sum(drafts.values()))
+        return sum(num_tokens_per_req.values())
+
     def add_request(self, req_idx: int) -> None:
+        if self._scheduled_only:
+            return
         self._stale_confidences[self._stale_idx].np[req_idx].fill(1.0)
         self._pending_resets.append(req_idx)
         self._confidence_probs[req_idx].fill_(1.0)
 
     def record_confidences(self, confidence_probs, input_batch) -> None:
         """Publish this step's confidences for the device top-k and CPU budget."""
+        if self._scheduled_only:
+            return
         num_reqs = input_batch.num_reqs
         raw = confidence_probs[:num_reqs].detach().float()
         if envs_ascend.VLLM_ASCEND_DSPARK_AV_TP_BROADCAST:
@@ -327,7 +350,8 @@ class AscendAdaptiveVerificationManager(AdaptiveVerificationManager):
 
     def note_graph_mode(self, cg_mode) -> None:
         """Report the cudagraph mode the runner dispatched this step under."""
-        self._log.note_graph_mode(cg_mode)
+        if not self._scheduled_only:
+            self._log.note_graph_mode(cg_mode)
 
     def batches_to_profile(self, capture_sizes):
         if not self._profiles_cost:
@@ -438,6 +462,9 @@ class AscendAdaptiveVerificationManager(AdaptiveVerificationManager):
         for why reading it immediately was the expensive half of this line.
         ``_batch_budget`` is read before the inherited call consumes it.
         """
+        if self._scheduled_only:
+            return super().reallocate_drafts(req_ids, idx_mapping)
+
         sampling = self._log.sampling()
         num_drafts_per_req, num_non_draft_tokens_per_req, draft_budget = self._batch_budget
         scheduled_drafts = sum(num_drafts_per_req.values())
