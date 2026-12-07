@@ -34,9 +34,13 @@ class FixedVerificationManager:
 
     def resolve_cap(self, sampling_params) -> int:
         extra_args = sampling_params.extra_args if sampling_params is not None else None
-        budget = self.config.resolve(extra_args, self.num_speculative_steps + 1)
+        max_width = self.num_speculative_steps + 1
+        budget = self.config.resolve(extra_args, max_width)
         assert budget is not None
-        return budget - 1
+        reasoning_budget = self.config.resolve_reasoning(extra_args, max_width)
+        # The scheduler chooses the active phase for each step. Keep either
+        # phase's scheduled prefix eligible at the worker.
+        return max(budget, reasoning_budget or budget) - 1
 
     def register_request(self, req_id: str, cap: int) -> None:
         self.resident_cap_total += cap - self.request_caps.get(req_id, 0)

@@ -8,6 +8,7 @@ from vllm.logger import logger
 
 from vllm_ascend.scene_aware_verification import (
     EXPECTED_VERIFY_TOKENS,
+    REASONING_VERIFY_TOKENS,
     read_scenario_verification_config,
     verification_error,
 )
@@ -23,10 +24,11 @@ def _record_disposition(owner, disposition: str) -> None:
         logger.warning_once("Scenario verification request budget %s", disposition)
 
 
-def _resolve_budget(owner, config, extra_args, max_width):
-    present = extra_args is not None and EXPECTED_VERIFY_TOKENS in extra_args
+def _resolve_budget(owner, config, extra_args, max_width, parameter=EXPECTED_VERIFY_TOKENS):
+    present = extra_args is not None and parameter in extra_args
+    resolve = config.resolve if parameter == EXPECTED_VERIFY_TOKENS else config.resolve_reasoning
     try:
-        budget = config.resolve(extra_args, max_width)
+        budget = resolve(extra_args, max_width)
     except VLLMValidationError:
         _record_disposition(owner, "rejected")
         raise
@@ -34,32 +36,42 @@ def _resolve_budget(owner, config, extra_args, max_width):
         _record_disposition(owner, "ignored")
     elif not present and budget is not None:
         _record_disposition(owner, "defaulted")
-    elif present and budget != extra_args[EXPECTED_VERIFY_TOKENS]:
+    elif present and budget != extra_args[parameter]:
         _record_disposition(owner, "clamped")
     return budget
 
 
 def _adapt_http_request(serving, request):
     key = EXPECTED_VERIFY_TOKENS
+    reasoning_key = REASONING_VERIFY_TOKENS
     raw = request.model_extra or {}
     xargs = request.vllm_xargs or {}
     vllm_config = serving.engine_client.vllm_config
     config = read_scenario_verification_config(vllm_config)
     has_budget = key in raw
     has_internal_budget = key in xargs
-    beam = getattr(request, "use_beam_search", False)
+    if reasoning_key in xargs:
+        _record_disposition(serving, "rejected")
+        raise verification_error("Use the top-level reasoning_verify_tokens field instead of vllm_xargs", reasoning_key)
+    if reasoning_key in raw and not config.enable_reasoning_phase:
+        _resolve_budget(serving, config, raw, 0, reasoning_key)
+
     if config.enabled:
         if has_internal_budget:
             _record_disposition(serving, "rejected")
             raise verification_error("Use the top-level expected_verify_tokens field instead of vllm_xargs")
-        if has_budget and beam:
-            _record_disposition(serving, "rejected")
-            raise verification_error("expected_verify_tokens is incompatible with beam search")
-        if beam:
+        if getattr(request, "use_beam_search", False):
+            for parameter in (key, reasoning_key):
+                if parameter in raw:
+                    _record_disposition(serving, "rejected")
+                    raise verification_error(f"{parameter} is incompatible with beam search", parameter)
             return request
         max_width = vllm_config.speculative_config.num_speculative_tokens + 1
         budget = _resolve_budget(serving, config, raw, max_width)
+        reasoning_budget = _resolve_budget(serving, config, raw, max_width, reasoning_key)
         xargs = {**xargs, key: budget}
+        if reasoning_budget is not None:
+            xargs[reasoning_key] = reasoning_budget
     elif has_budget or has_internal_budget:
         _record_disposition(serving, "ignored")
         xargs = {name: value for name, value in xargs.items() if name != key}
@@ -67,8 +79,9 @@ def _adapt_http_request(serving, request):
         return request
 
     adapted = request.model_copy(update={"vllm_xargs": xargs or None})
-    if has_budget:
-        adapted.model_extra.pop(key)
+    for parameter in (key, reasoning_key):
+        if parameter in raw:
+            adapted.model_extra.pop(parameter)
     return adapted
 
 
@@ -116,6 +129,7 @@ def install_input_processor_adapter() -> None:
             spec = self.vllm_config.speculative_config
             max_width = spec.num_speculative_tokens + 1 if config.enabled else 0
             _resolve_budget(self, config, params.extra_args, max_width)
+            _resolve_budget(self, config, params.extra_args, max_width, REASONING_VERIFY_TOKENS)
         return original(self, params, supported_tasks)
 
     validate._ascend_scenario_verification = True

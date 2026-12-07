@@ -13,6 +13,7 @@ from vllm.v1.worker.gpu.structured_outputs import _build_grammar_mapping
 
 from vllm_ascend.scene_aware_verification import (
     EXPECTED_VERIFY_TOKENS,
+    REASONING_VERIFY_TOKENS,
     ScenarioVerificationConfig,
     read_scenario_verification_config,
 )
@@ -138,6 +139,23 @@ def make_manager() -> FixedVerificationManager:
         params = SimpleNamespace(extra_args={EXPECTED_VERIFY_TOKENS: width})
         manager.register_request(req, manager.resolve_cap(params))
     return manager
+
+
+@pytest.mark.parametrize("reasoning, final", [(5, 8), (8, 5), (5, 5), (1, 8)])
+def test_phase_worker_preserves_each_scheduled_width(reasoning, final):
+    config = ScenarioVerificationConfig(enabled=True, enable_reasoning_phase=True)
+    manager = FixedVerificationManager(config, 7, log=False)
+    params = SimpleNamespace(extra_args={REASONING_VERIFY_TOKENS: reasoning, EXPECTED_VERIFY_TOKENS: final})
+    cap = manager.resolve_cap(params)
+    assert cap == max(reasoning, final) - 1
+    manager.register_request("phase", cap)
+
+    for width in (reasoning, final):
+        drafts = [0] * (width - 1)
+        assert manager.get_num_tokens({"phase": width}, {"phase": drafts}) == width
+        plan = manager.take_plan(["phase"])
+        assert plan.verified_drafts == len(drafts)
+        assert plan.query_offsets.tolist() == plan.logits_offsets.tolist() == [0, width]
 
 
 def test_plan_uses_final_row_order_and_preserves_the_scheduled_width():

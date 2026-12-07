@@ -1611,6 +1611,16 @@ def _setup_worker_and_scheduler(
                 "vllm_ascend.core.batch_job_aware_scheduler.BatchJobAwareScheduler"
             )
 
+    scenario = getattr(ascend_config, "scenario_verification_config", None)
+    if scenario is not None and scenario.enable_reasoning_phase is True:
+        scheduler = vllm_config.scheduler_config
+        phase_scheduler = "vllm_ascend.core.dspark_phase_scheduler.DSparkPhaseAsyncScheduler"
+        if scheduler_config.enable_balance_scheduling or scheduler.scheduler_cls not in (None, phase_scheduler):
+            raise ValueError(
+                "Scenario reasoning phase verification requires the default async scheduling configuration."
+            )
+        scheduler.scheduler_cls = phase_scheduler
+
 
 def _validate_sfa_dcp_kv_sp(vllm_config: VllmConfig) -> None:
     parallel_config = vllm_config.parallel_config

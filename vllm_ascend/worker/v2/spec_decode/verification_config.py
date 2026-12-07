@@ -37,6 +37,11 @@ def validate_scenario_verification_config(config, ascend_config) -> None:
         raise ValueError("Scenario verification requires Model Runner V2")
     if spec is None or spec.method not in {"dspark", "dflash", "eagle", "eagle3", "mtp"}:
         raise ValueError("Scenario verification requires DSpark, DFlash, EAGLE/EAGLE3 or MTP")
+    if scenario.enable_reasoning_phase:
+        if spec.method != "dspark" or not config.scheduler_config.async_scheduling:
+            raise ValueError("Scenario reasoning phase requires DSpark and async scheduling")
+        if config.structured_outputs_config.reasoning_parser != "qwen3" or config.model_config.skip_tokenizer_init:
+            raise ValueError("Scenario reasoning phase requires --reasoning-parser qwen3 and an initialized tokenizer")
     if spec.enable_adaptive_verification:
         raise ValueError("Scenario verification is incompatible with enable_adaptive_verification")
     if spec.uses_dynamic_speculative_decoding():

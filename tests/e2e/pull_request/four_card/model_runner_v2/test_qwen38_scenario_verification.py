@@ -2,6 +2,7 @@
 
 import json
 import re
+from ast import literal_eval
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -29,6 +30,10 @@ SCENARIO_STEP_LOG = re.compile(
     r"verify_tokens=(\d+)\.00 .*?\| graph=(FULL|NONE)=1 "
     r"\| padded_tokens=(\d+)\.00 \| trimmed_drafts=(\d+)"
 )
+PHASE_STEP_LOG = re.compile(r"DSPARK-PHASE-VERIFY step=\d+ scheduled=(\{[^\r\n]*\})")
+ENGINE_REQUEST_SUFFIX = re.compile(r"-[0-9a-f]{8}$")
+SHORT_DRAFT_WIDTH = 4
+PHASE_OUTPUT_TOKENS = 768
 
 
 class VerificationStep(NamedTuple):
@@ -113,9 +118,7 @@ def _verification_steps(logs):
     ]
 
 
-@pytest.mark.parametrize("fa4", ["0", "1"], ids=["fia", "fa4"])
-@wait_until_npu_memory_free()
-def test_qwen38_dspark_mixed_verification_widths(fa4, paired_checkpoints, capfd):
+def _serve_scenario(fa4, *, enabled, enable_reasoning_phase=False):
     args = [
         "--trust-remote-code",
         "--tensor-parallel-size",
@@ -156,20 +159,28 @@ def test_qwen38_dspark_mixed_verification_widths(fa4, paired_checkpoints, capfd)
         "VLLM_USE_V2_MODEL_RUNNER": "1",
         "VLLM_ASCEND_FA4_TARGET_ATTN": fa4,
         "VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK": "2",
-        "VLLM_LOGGING_LEVEL": "INFO",
+        "VLLM_LOGGING_LEVEL": "DEBUG" if enable_reasoning_phase else "INFO",
     }
 
-    def serve(enabled):
-        port = get_open_port()
-        scenario_config = {
-            "scenario_verification_config": {"enabled": enabled, "strict_request_validation": True, "log_interval": 1}
+    port = get_open_port()
+    scenario_config = {
+        "scenario_verification_config": {
+            "enabled": enabled,
+            "enable_reasoning_phase": enable_reasoning_phase,
+            "strict_request_validation": True,
+            "log_interval": 1,
         }
-        server_args = [*args, "--port", str(port), "--additional-config", json.dumps(scenario_config)]
-        return RemoteOpenAIServer(TARGET, server_args, auto_port=False, server_port=port, env_dict=env)
+    }
+    server_args = [*args, "--port", str(port), "--additional-config", json.dumps(scenario_config)]
+    return RemoteOpenAIServer(TARGET, server_args, auto_port=False, server_port=port, env_dict=env)
 
+
+@pytest.mark.parametrize("fa4", ["0", "1"], ids=["fia", "fa4"])
+@wait_until_npu_memory_free()
+def test_qwen38_dspark_mixed_verification_widths(fa4, paired_checkpoints, capfd):
     batches = {}
     logs = {}
-    with serve(False) as server, server.get_client(timeout=180) as client:
+    with _serve_scenario(fa4, enabled=False) as server, server.get_client(timeout=180) as client:
         baseline_startup = _read_logs(capfd)
         assert (FA4_TARGET_LOG in baseline_startup) == (fa4 == "1"), baseline_startup
         _generate(client, None)
@@ -178,7 +189,7 @@ def test_qwen38_dspark_mixed_verification_widths(fa4, paired_checkpoints, capfd)
         assert batches["disabled"].scheduled_drafts > 0, "The baseline did not verify speculative drafts"
         logs["disabled"] = _read_logs(capfd)
 
-    with serve(True) as server, server.get_client(timeout=180) as client:
+    with _serve_scenario(fa4, enabled=True) as server, server.get_client(timeout=180) as client:
         scenario_startup = _read_logs(capfd)
         assert (FA4_TARGET_LOG in scenario_startup) == (fa4 == "1"), scenario_startup
         for name, widths in (
@@ -221,3 +232,61 @@ def test_qwen38_dspark_mixed_verification_widths(fa4, paired_checkpoints, capfd)
             for line in logs[name].splitlines():
                 if "| Unpadded Tokens" in line or "| FULL " in line or "| NONE " in line:
                     print(line)
+
+
+@wait_until_npu_memory_free()
+def test_qwen38_dspark_reasoning_phase_widths_on_one_server(paired_checkpoints, capfd):
+    short = SHORT_DRAFT_WIDTH
+    policies = [(K, K, True), (short, short, True), (short, K, True), (short, None, False)]
+
+    with (
+        _serve_scenario("0", enabled=True, enable_reasoning_phase=True) as server,
+        server.get_client(timeout=180) as client,
+    ):
+        _read_logs(capfd)
+
+        def generate(policy):
+            reasoning_width, answer_width, thinking = policy
+            extra_body = {
+                "chat_template_kwargs": {"enable_thinking": thinking},
+                "reasoning_verify_tokens": reasoning_width + 1,
+            }
+            if answer_width is not None:
+                extra_body["expected_verify_tokens"] = answer_width + 1
+            result = client.chat.completions.create(
+                model=TARGET,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": "Start at 41 and repeatedly add 7. List the first 24 terms, then state their sum.",
+                    }
+                ],
+                temperature=0,
+                max_tokens=PHASE_OUTPUT_TOKENS,
+                extra_body=extra_body,
+            )
+            choice = result.choices[0]
+            assert choice.finish_reason in ("stop", "length")
+            assert choice.message.content
+            assert bool(getattr(choice.message, "reasoning", None)) == thinking
+            return result.id
+
+        with ThreadPoolExecutor(max_workers=len(policies)) as pool:
+            request_ids = list(pool.map(generate, policies))
+
+        logs = _read_logs(capfd)
+
+    widths_by_request: dict[str, list[int]] = {request_id: [] for request_id in request_ids}
+    for scheduled in PHASE_STEP_LOG.findall(logs):
+        for engine_request_id, width in literal_eval(scheduled).items():
+            request_id = engine_request_id
+            if request_id not in widths_by_request:
+                request_id = ENGINE_REQUEST_SUFFIX.sub("", engine_request_id)
+            if request_id in widths_by_request:
+                widths_by_request[request_id].append(width)
+
+    full, reduced, mixed, direct = [widths_by_request[request_id] for request_id in request_ids]
+    assert full and max(full) == K, full
+    assert reduced and max(reduced) == short, reduced
+    assert mixed and mixed[0] == short and K in mixed[1:], mixed
+    assert direct and direct[0] == K, direct
