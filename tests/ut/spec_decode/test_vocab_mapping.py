@@ -33,7 +33,7 @@ import pytest
 import torch
 from vllm.model_executor.layers.vocab_parallel_embedding import UnquantizedEmbeddingMethod
 
-from vllm_ascend.spec_decode import vocab_mapping
+from vllm_ascend.worker.v2.spec_decode import vocab_mapping
 
 # A tiny vocabulary pair: 4 draft ids selected out of 10 target ids. The kept
 # ids are ascending, as t2d row selection produces them.

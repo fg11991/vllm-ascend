@@ -13,7 +13,7 @@ from pathlib import Path
 import torch
 import torch_npu  # noqa: F401
 
-from vllm_ascend.ops.triton.v2.spec_decode.expand_draft_logits import (
+from vllm_ascend.ops.triton.spec_decode.expand_draft_logits import (
     expand_draft_logits_,
     make_draft_vocab_block_starts,
     make_target_to_draft_map,
