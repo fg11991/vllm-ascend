@@ -187,7 +187,7 @@ class AscendFIASinkMetadataBuilder(AscendAttentionMetadataBuilder):
         # so refuse the layer here, where the full config is in hand, rather than
         # producing quietly wrong lengths.
         speculative_config = vllm_config.speculative_config
-        if not (speculative_config is not None and getattr(speculative_config, "parallel_drafting", False)):
+        if speculative_config is None or not speculative_config.speculator_config.parallel_drafting:
             raise RuntimeError(
                 "The Ascend FIA sink backend serves parallel-drafting (DSpark / "
                 "DFlash) draft attention, but these layers belong to a model "

@@ -131,7 +131,8 @@ class TestFIASinkMetadataBuilder(TestBase):
         self.mock_vllm_config = MagicMock()
         self.mock_vllm_config.speculative_config = SimpleNamespace(
             method="dspark",
-            parallel_drafting=True,
+            parallel_drafting=None,
+            speculator_config=SimpleNamespace(parallel_drafting=True),
             num_speculative_tokens=7,
         )
         self.mock_vllm_config.parallel_config.prefill_context_parallel_size = 1
@@ -192,6 +193,15 @@ class TestFIASinkMetadataBuilder(TestBase):
             self.assertRaisesRegex(RuntimeError, "without parallel drafting"),
         ):
             AscendFIASinkMetadataBuilder(None, ["layer0"], self.mock_vllm_config, self.mock_device)
+
+    def test_refuses_nonparallel_speculator(self):
+        self.mock_vllm_config.speculative_config.speculator_config.parallel_drafting = False
+        with (
+            patch.object(sink_module, "_ensure_fia_sink_ops_registered") as ensure_ops,
+            self.assertRaisesRegex(RuntimeError, "without parallel drafting"),
+        ):
+            AscendFIASinkMetadataBuilder(None, ["layer0"], self.mock_vllm_config, self.mock_device)
+        ensure_ops.assert_not_called()
 
     def test_causal_group_keeps_the_ordinary_path(self):
         """A DFlash draft can carry a different causal flag per KV cache group.

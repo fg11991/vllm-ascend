@@ -165,7 +165,7 @@ class AscendFA4MetadataBuilder(AscendAttentionMetadataBuilder):
     def __init__(self, kv_cache_spec, layer_names, vllm_config, device):
         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
         speculative_config = vllm_config.speculative_config
-        if not (speculative_config is not None and getattr(speculative_config, "parallel_drafting", False)):
+        if speculative_config is None or not speculative_config.speculator_config.parallel_drafting:
             raise RuntimeError("The Ascend FA4 backend cannot serve a model without parallel drafting.")
         _load_fa4()
         logger.info("Ascend FA4 backend selected for %d draft attention layer(s): %s", len(layer_names), layer_names)

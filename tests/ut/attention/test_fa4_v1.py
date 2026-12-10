@@ -147,7 +147,14 @@ def test_builder_requires_parallel_drafting_and_loads_fa4():
         with pytest.raises(RuntimeError, match="without parallel drafting"):
             AscendFA4MetadataBuilder(None, ["draft"], config, "cpu")
         load.assert_not_called()
-        config.speculative_config = SimpleNamespace(parallel_drafting=True)
+        config.speculative_config = SimpleNamespace(
+            parallel_drafting=None,
+            speculator_config=SimpleNamespace(parallel_drafting=False),
+        )
+        with pytest.raises(RuntimeError, match="without parallel drafting"):
+            AscendFA4MetadataBuilder(None, ["draft"], config, "cpu")
+        load.assert_not_called()
+        config.speculative_config.speculator_config.parallel_drafting = True
         AscendFA4MetadataBuilder(None, ["draft"], config, "cpu")
         load.assert_called_once()
 
