@@ -38,6 +38,12 @@ from vllm_ascend.distributed.kv_transfer.kv_p2p.sfa_pd_rd2h.dspark_context impor
     DSparkContextChunk,
     initialize_draft_context_chunk,
 )
+from vllm_ascend.ops.triton.sample.categorical_sample import categorical_sample
+from vllm_ascend.ops.triton.spec_decode.expand_draft_logits import (
+    expand_draft_logits_,
+    make_draft_vocab_block_starts,
+    make_target_to_draft_map,
+)
 from vllm_ascend.utils import embedding_tp_enable, lmhead_tp_enable, lmhead_tp_max_num_logits
 from vllm_ascend.worker.dcp_utils import DCPManager
 from vllm_ascend.worker.v2.attn_utils import (
@@ -81,6 +87,8 @@ class AscendDSparkSpeculator(LmheadTPDraftSamplingMixin, DSparkSpeculator):
         self.attn_architecture: str | None = None
         self.use_flashmla: bool = False
         self.use_a3_mla_sink: bool = False
+        self._target_to_draft_map: torch.Tensor | None = None
+        self._draft_vocab_block_starts: torch.Tensor | None = None
         self._init_dcp()
 
     def _init_dcp(self) -> None:
@@ -116,9 +124,52 @@ class AscendDSparkSpeculator(LmheadTPDraftSamplingMixin, DSparkSpeculator):
 
         if getattr(model, "draft_id_to_target_id", None) is not None:
             settle_reduced_vocab_lm_head(model, target_model, self.vllm_config.model_config.get_vocab_size())
+        if self._d2t_scatter_index is not None:
+            self._target_to_draft_map = make_target_to_draft_map(self._d2t_scatter_index, self.vocab_size)
+            self._draft_vocab_block_starts = make_draft_vocab_block_starts(self._d2t_scatter_index, self.vocab_size)
         self._lmhead_tp_wrap_draft_logits(model)
 
         return model
+
+    def _sample_logits(
+        self,
+        logits: torch.Tensor,
+        idx_map: torch.Tensor,
+        sample_pos: torch.Tensor,
+        step: int,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        # The 0.34 fused-bias path is only selected for full vocabularies.
+        # Delegate special sampling modes to their existing implementation.
+        if (
+            self.draft_logits is None
+            or self._target_to_draft_map is None
+            or self.draft_logits.row_mapping is not None
+            or self.draft_watermarker is not None
+            or bias is not None
+        ):
+            return super()._sample_logits(logits, idx_map, sample_pos, step, bias)
+
+        self._maybe_predict_acceptance(logits, idx_map, self._step_cols[step])
+        assert self._draft_scatter_buf is not None
+        expanded = expand_draft_logits_(
+            self._draft_scatter_buf[: logits.shape[0]],
+            self._target_to_draft_map,
+            logits,
+            self._draft_vocab_block_starts,
+        )
+        return categorical_sample(
+            expanded,
+            idx_map,
+            self.temperature,
+            self.seeds,
+            sample_pos - 1,
+            apply_temperature=True,
+            is_drafting=True,
+            logits_cache=self.draft_logits.values,
+            logits_cache_col=self._step_cols[step],
+            use_fp64=self.use_fp64_gumbel,
+        )
 
     def _lmhead_tp_wrap_draft_logits(self, model: torch.nn.Module) -> None:
         """Pad/trim the DSpark draft LM head around its collectives.

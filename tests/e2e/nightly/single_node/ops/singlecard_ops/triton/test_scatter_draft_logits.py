@@ -8,13 +8,13 @@ import pytest
 import torch
 import torch_npu  # noqa: F401
 
-from vllm_ascend.ops.triton.triton_utils import init_device_properties_triton
-from vllm_ascend.ops.triton.v2.sample.categorical_sample import categorical_sample
+from vllm_ascend.ops.triton.sample.categorical_sample import categorical_sample
 from vllm_ascend.ops.triton.spec_decode.expand_draft_logits import (
     expand_draft_logits_,
     make_draft_vocab_block_starts,
     make_target_to_draft_map,
 )
+from vllm_ascend.ops.triton.triton_utils import init_device_properties_triton
 from vllm_ascend.worker.v2.spec_decode.dspark.speculator import AscendDSparkSpeculator
 
 
@@ -69,7 +69,7 @@ def test_scatter_graph_replay_preserves_sampled_ids_and_cached_distribution(idx_
     pos = torch.tensor([31, 43], dtype=torch.int64, device="npu")
     col = torch.tensor(3, dtype=torch.int32, device="npu")
     speculator = SimpleNamespace(
-        draft_logits=cache,
+        draft_logits=SimpleNamespace(values=cache, row_mapping=None),
         _d2t_scatter_index=target_ids,
         _target_to_draft_map=make_target_to_draft_map(target_ids, target_vocab),
         _draft_vocab_block_starts=make_draft_vocab_block_starts(target_ids, target_vocab),

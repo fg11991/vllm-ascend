@@ -9,13 +9,14 @@
   physical row IDs, and let `M` be the initial-state mask. For each request
   `b`, gather produces `O[b] = cast(S[I[b]], output_dtype)` when `M[b]` is
   true, and a zero row otherwise. Scatter performs
-  `S[I[b]] = cast(source[b], S.dtype)`.
+  `S[I[b]] = cast(source[b], S.dtype)` when `valid_rows` is omitted or true at `b`.
 - **Algorithm flow**: Flatten the inner dimensions into a row of `R`
   elements. Launch a two-dimensional grid
   `[ceil(R / STATE_IO_BLOCK_SIZE), B]`, with `STATE_IO_BLOCK_SIZE = 1024`.
   Each program copies one tile of one selected row. Address calculation uses
   the physical row stride, and a mask protects the final partial tile.
-  Gather also masks cache reads for requests without initial state.
+  Gather masks cache reads for requests without initial state. Scatter masks
+  index reads and cache writes for inactive rows.
 - **Supported modes**: Ascend NPU execution through the installed Triton
   backend. Hardware and graph support depend on that backend. The numerical
   test below runs directly on NPU; it does not independently certify graph
@@ -23,7 +24,7 @@
 
 ## Parameters
 
-`output_dtype` is optional; all other parameters are required for their
+`output_dtype` and `valid_rows` are optional. All other parameters are required for their
 respective function. `N` is the number of physical state rows, and `B` is the
 number of selected rows.
 
@@ -35,6 +36,7 @@ number of selected rows.
 | `output_dtype` | Gather attribute | Output dtype; defaults to `state.dtype` | `torch.dtype` or `None` | N/A |
 | Gather return value | Output | Selected or zeroed rows, shape `[B, *inner_dims]` | `output_dtype` or `state.dtype` | Contiguous ND |
 | `source` | Scatter input | Updated rows, shape `[B, *inner_dims]` | Floating-point tensor; numerical cases cover BF16 source | ND, contiguous inner dimensions |
+| `valid_rows` | Scatter input | Whether each source row is active, shape `[B]` | BOOL or `None` | 1D, strided input supported |
 | Scatter return value | Output | N/A; the function returns `None` and mutates `state` | N/A | N/A |
 
 ## Constraints
@@ -47,14 +49,16 @@ number of selected rows.
 - `indices` must be one-dimensional INT32 or INT64 and reside on the same
   device as `state`. IDs refer to physical rows rather than token positions.
   IDs may be unsorted, and the indices tensor need not be contiguous.
-- Callers must ensure row IDs are in range `[0, N)`. The wrapper does not
-  read device index values on the host to validate bounds.
+- Row IDs read by the kernel must be in range `[0, N)`. The wrapper does
+  not validate device index values on the host.
 - Gather permits repeated row IDs. For deterministic scatter behavior,
-  callers must provide unique destination IDs; duplicate destinations can
+  callers must provide unique active destination IDs. Duplicate destinations can
   race between programs and are not validated by the wrapper.
 - `has_initial_state` must be a BOOL tensor with the same shape and device
   as `indices`. A false entry produces a zero output row without reading the
   corresponding cache row. Gather never modifies the cache.
+- If supplied, `valid_rows` must be a BOOL tensor matching the shape and
+  device of `indices`. False rows skip the corresponding index and source.
 - `source` must have shape `[B, *inner_dims]`, use the same device as `state`,
   and have contiguous inner dimensions. Its row stride is honored. Callers
   must avoid source/destination aliasing that creates cross-program hazards.
@@ -77,8 +81,8 @@ number of selected rows.
 
 ## Test Cases
 
-The nightly test contains 18 cases: 16 combinations of dense/padded storage,
-INT32/INT64 indices, and four state shapes, plus two invalid-layout checks.
+The nightly tests cover dense and padded storage, INT32 and INT64 indices,
+four state shapes, inactive rows, and invalid layouts.
 The shapes include `1023`, `1024`, and `1025` elements per row, and the real
 GDN state shape `[8, 128, 128]`. This covers tile boundaries, a multi-tile
 tail, and a production-sized state row.

@@ -33,6 +33,7 @@ from vllm_ascend.attention.attention_c8_mxfp import (
     mxfp_v_scale_cache_shape,
 )
 from vllm_ascend.attention.attention_v1 import AscendAttentionBackend
+from vllm_ascend.attention.fa4_v1 import AscendFA4Backend, AscendFA4TargetBackend
 from vllm_ascend.attention.fa_v1 import AscendFlashAttentionBackend
 from vllm_ascend.attention.mla_v1 import AscendMLABackend, AscendMLAImpl
 from vllm_ascend.model_executor.offloader import AscendPrefetchOffloader
@@ -3134,3 +3135,25 @@ def test_load_failure_closes_unpublished_host_owners(published_model, cleanup_fa
             runner.shutdown()
         assert first.close_host_offload.call_count == 2
         assert runner._shared_engram_shutdown_pending == []
+
+
+@pytest.mark.parametrize(
+    "adaptive,skip_snapshot,draft_causal,expected",
+    [(False, False, False, True), (True, False, False, False), (True, True, False, True), (False, False, True, False)],
+)
+def test_fa4_speculative_length_sync_checks_actual_backends(
+    monkeypatch, adaptive, skip_snapshot, draft_causal, expected
+):
+    monkeypatch.setenv("VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC", str(int(skip_snapshot)))
+    runner = _make_runner()
+    runner.vllm_config.parallel_config.pipeline_parallel_size = 1
+    runner.adaptive_verification = object() if adaptive else None
+    runner._uses_fa4_target = True
+    runner.attn_groups = [[SimpleNamespace(backend=AscendFA4TargetBackend)]]
+    runner.speculator = SimpleNamespace(
+        _group_causal={0: draft_causal},
+        attn_groups=[[SimpleNamespace(backend=AscendFA4Backend, kv_cache_group_id=0)]],
+    )
+    assert runner._can_skip_fa4_cpu_length_sync() is expected
+    runner.attn_groups[0].append(SimpleNamespace(backend=AscendAttentionBackend))
+    assert not runner._can_skip_fa4_cpu_length_sync()

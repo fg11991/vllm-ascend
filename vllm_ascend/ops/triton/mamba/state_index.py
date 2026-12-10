@@ -48,18 +48,25 @@ def _scatter_ssm_states_kernel(
     state_ptr,
     indices_ptr,
     source_ptr,
+    valid_rows_ptr,
     stride_state_batch: tl.int64,
     stride_indices,
     stride_source_batch: tl.int64,
+    stride_valid_rows,
     row_size: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
+    HAS_VALID_ROWS: tl.constexpr,
 ):
     block_idx = tl.program_id(0)
     batch_idx = tl.program_id(1)
     offsets = block_idx * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
     mask = offsets < row_size
 
-    state_idx = tl.load(indices_ptr + batch_idx * stride_indices).to(tl.int64)
+    active = True
+    if HAS_VALID_ROWS:
+        active = tl.load(valid_rows_ptr + batch_idx * stride_valid_rows).to(tl.int1)
+    mask = mask & active
+    state_idx = tl.load(indices_ptr + batch_idx * stride_indices, mask=active, other=0).to(tl.int64)
     values = tl.load(
         source_ptr + batch_idx * stride_source_batch + offsets,
         mask=mask,
@@ -92,18 +99,17 @@ def _validate_state_and_indices(
         raise ValueError("each state row must be contiguous")
 
 
-def _validate_gather_inputs(
-    state: torch.Tensor,
+def _validate_row_mask(
+    row_mask: torch.Tensor,
     indices: torch.Tensor,
-    has_initial_state: torch.Tensor,
+    name: str,
 ) -> None:
-    _validate_state_and_indices(state, indices)
-    if has_initial_state.ndim != 1 or has_initial_state.shape != indices.shape:
-        raise ValueError("has_initial_state must be 1D and match indices")
-    if has_initial_state.dtype != torch.bool:
-        raise TypeError("has_initial_state must have bool dtype")
-    if has_initial_state.device != state.device:
-        raise ValueError("has_initial_state and state must be on the same device")
+    if row_mask.ndim != 1 or row_mask.shape != indices.shape:
+        raise ValueError(f"{name} must be 1D and match indices")
+    if row_mask.dtype != torch.bool:
+        raise TypeError(f"{name} must have bool dtype")
+    if row_mask.device != indices.device:
+        raise ValueError(f"{name} and state must be on the same device")
 
 
 def _validate_scatter_inputs(
@@ -140,7 +146,8 @@ def gather_ssm_states(
     unsorted or non-contiguous. Callers must provide valid row IDs. The
     optional ``output_dtype`` only changes the gathered output dtype.
     """
-    _validate_gather_inputs(state, indices, has_initial_state)
+    _validate_state_and_indices(state, indices)
+    _validate_row_mask(has_initial_state, indices, "has_initial_state")
 
     output = torch.empty(
         (indices.numel(), *state.shape[1:]),
@@ -171,6 +178,8 @@ def scatter_ssm_states_(
     state: torch.Tensor,
     indices: torch.Tensor,
     source: torch.Tensor,
+    *,
+    valid_rows: torch.Tensor | None = None,
 ) -> None:
     """Write dense state rows into selected slots of a padded state cache.
 
@@ -178,8 +187,11 @@ def scatter_ssm_states_(
     contiguous and padding is represented by ``state.stride(0)``. ``indices``
     select physical rows and may be unsorted or non-contiguous. ``source``
     must have the logical state shape and contiguous inner dimensions.
+    Optional ``valid_rows`` skips inactive rows before reading their indices.
     """
     _validate_scatter_inputs(state, indices, source)
+    if valid_rows is not None:
+        _validate_row_mask(valid_rows, indices, "valid_rows")
     if indices.numel() == 0:
         return
 
@@ -189,10 +201,13 @@ def scatter_ssm_states_(
         state,
         indices,
         source,
+        valid_rows,
         state.stride(0),
         indices.stride(0),
         source.stride(0),
+        valid_rows.stride(0) if valid_rows is not None else 0,
         row_size=row_size,
         BLOCK_SIZE=STATE_IO_BLOCK_SIZE,
+        HAS_VALID_ROWS=valid_rows is not None,
         num_warps=8,
     )

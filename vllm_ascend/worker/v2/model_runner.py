@@ -60,6 +60,7 @@ from vllm.v1.worker.gpu.model_states.mamba_hybrid import MambaHybridModelState
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
 from vllm.v1.worker.utils import get_uniform_decode_token_count
 
+from vllm_ascend import envs as envs_ascend
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.ascend_forward_context import (
     MoECommType,
@@ -78,6 +79,7 @@ from vllm_ascend.attention.fa4_v1 import AscendFA4Backend, AscendFA4TargetBacken
 from vllm_ascend.attention.fa_v1 import AscendFlashAttentionBackend
 from vllm_ascend.attention.fia_sink_v1 import AscendFIASinkBackend
 from vllm_ascend.attention.flashmla import prepare_flashmla_batch_req_state, target_attn_groups_without_draft_flashmla
+from vllm_ascend.attention.gdn_attn_builder import AscendGDNAttentionBackend
 from vllm_ascend.attention.mla_v1 import AscendMLABackend
 from vllm_ascend.core.kv_cache_interface import is_circular_kv_cache_spec
 from vllm_ascend.distributed.expert_transfer import expert_offload_utils as expert_offload
@@ -1456,10 +1458,42 @@ class NPUModelRunner(GPUModelRunner):
             for backend in draft_backends
         )
 
+    def _can_skip_fa4_cpu_length_sync(self) -> bool:
+        parallel = self.vllm_config.parallel_config
+        if (
+            self.speculator is None
+            or parallel.pipeline_parallel_size != 1
+            or parallel.prefill_context_parallel_size != 1
+            or parallel.decode_context_parallel_size != 1
+            or self.vllm_config.kv_transfer_config is not None
+            or self.ascend_config.sparse_kv_offload_config.enabled
+            or self.ascend_config.kvpp_config.size != 1
+            or (self.adaptive_verification is not None and not envs_ascend.VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC)
+        ):
+            return False
+
+        if not all(
+            group.backend is AscendFA4TargetBackend or issubclass(group.backend, AscendGDNAttentionBackend)
+            for groups in self.attn_groups
+            for group in groups
+        ):
+            return False
+
+        causal = getattr(self.speculator, "_group_causal", True)
+        draft_groups = [group for groups in self.speculator.attn_groups for group in groups]
+        return bool(draft_groups) and all(
+            group.backend in (AscendFA4Backend, AscendFIASinkBackend)
+            and not (causal.get(group.kv_cache_group_id, True) if isinstance(causal, Mapping) else causal)
+            for group in draft_groups
+        )
+
     def _can_skip_spec_cpu_length_sync(self) -> bool:
         """Allow device lengths for supported speculative-decoding paths."""
         if self.sync_spec_pp_cpu_counts:
             return False
+
+        if getattr(self, "_uses_fa4_target", False) and self._can_skip_fa4_cpu_length_sync():
+            return True
 
         if is_deepseek_v41(self.model_config.hf_config):
             return True

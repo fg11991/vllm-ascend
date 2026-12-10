@@ -123,6 +123,28 @@ def test_gather_and_scatter_ssm_states(
     get_ascend_device_type() not in (AscendDeviceType.A2, AscendDeviceType.A3, AscendDeviceType.A5),
     reason="Requires Ascend A2/A3/A5",
 )
+def test_scatter_skips_inactive_state_rows() -> None:
+    # An inactive row may use a sentinel or duplicate a live destination.
+    # Neither row can read or write state, including across tile boundaries.
+    width = STATE_IO_BLOCK_SIZE + 1
+    storage = torch.full((4, width + 13), -1.0, device="npu")
+    state = storage[:, :width]
+    indices = torch.tensor([2, -1, 2, 1], dtype=torch.int32, device="npu")
+    source = torch.arange(4 * width, dtype=torch.float32, device="npu").view(4, width)
+    valid_rows = torch.tensor([[True, False], [False, True], [False, True], [True, False]], device="npu")[:, 0]
+
+    scatter_ssm_states_(state, indices, source, valid_rows=valid_rows)
+
+    expected = torch.full((4, width + 13), -1.0, device="npu")
+    expected[2, :width] = source[0]
+    expected[1, :width] = source[3]
+    torch.testing.assert_close(storage, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(
+    get_ascend_device_type() not in (AscendDeviceType.A2, AscendDeviceType.A3, AscendDeviceType.A5),
+    reason="Requires Ascend A2/A3/A5",
+)
 def test_rejects_empty_state_cache() -> None:
     state = torch.empty((0, 8), dtype=torch.float32, device="npu")
     indices = torch.empty((0,), dtype=torch.int32, device="npu")
