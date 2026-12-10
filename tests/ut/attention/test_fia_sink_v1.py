@@ -203,7 +203,13 @@ class TestFIASinkMetadataBuilder(TestBase):
         builder, _ = self._build()
         query_start_loc = torch.tensor([0, 4, 8], dtype=torch.int32)
         seq_lens = torch.tensor([19, 23], dtype=torch.int32)
-        common_attn_metadata = SimpleNamespace(query_start_loc=query_start_loc, causal=True)
+        common_attn_metadata = SimpleNamespace(
+            query_start_loc=query_start_loc,
+            causal=True,
+            is_prefilling=torch.zeros(2, dtype=torch.bool),
+            max_query_len=4,
+            num_input_tokens=8,
+        )
 
         _, actual_seq_lengths_q, seq_lens_list, _, _ = builder._build_fia_seq_inputs(
             common_attn_metadata,

@@ -2952,6 +2952,7 @@ def test_rejection_reorder_and_padding_keep_device_lengths_without_d2h(rejected,
     runner.vllm_config.kv_transfer_config = None if kv_role is None else SimpleNamespace(kv_role=kv_role)
     runner.num_computed_tokens_cpu.fill_(-99)  # An old staging snapshot must never be read.
     runner.input_buffers.seq_lens_cpu.fill_(777)
+    expected_inactive_seq_lens = runner.input_buffers.seq_lens_cpu[2:].clone()
     runner.req_states.num_computed_tokens_cpu[:] = torch.tensor([100, 200, 0, 0])
     runner.req_states.num_computed_tokens.gpu[:] = torch.tensor([98, 195, 0, 0])
     expected_device = runner.req_states.num_computed_tokens.gpu.clone()
@@ -2971,7 +2972,7 @@ def test_rejection_reorder_and_padding_keep_device_lengths_without_d2h(rejected,
             int(before[runner.req_states.req_id_to_index[req_id]]) + output.num_scheduled_tokens[req_id]
             for req_id in req_ids
         ]
-        assert runner.input_buffers.seq_lens_cpu[2:].tolist() == [777, 777]
+        torch.testing.assert_close(runner.input_buffers.seq_lens_cpu[2:], expected_inactive_seq_lens)
         # Simulate the upstream optimistic host count advancing to the next step.
         runner.req_states.num_computed_tokens_cpu[:2] += 6
         runner.req_states.num_computed_tokens.gpu[:2] += 6
