@@ -11,6 +11,8 @@
 set(OPTEST_NAME optest_${PKG_NAME})
 
 file(GLOB CURRENT_DIRS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/*)
+# The original legacy GDN sources are archives. Only build their namespaced copy.
+list(REMOVE_ITEM CURRENT_DIRS recurrent_gated_delta_rule)
 foreach(SUB_DIR ${CURRENT_DIRS})
     if (DEFINED ASCEND_OP_NAME AND NOT "${ASCEND_OP_NAME}" STREQUAL "")
         if (NOT "${ASCEND_OP_NAME}" STREQUAL "all" AND NOT "${ASCEND_OP_NAME}" STREQUAL "ALL")

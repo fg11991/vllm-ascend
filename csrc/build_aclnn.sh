@@ -124,6 +124,9 @@ elif [[ "$SOC_VERSION" =~ ^ascend910b ]]; then
         "grouped_matmul_swiglu_quant"
         "grouped_matmul_swiglu_quant_v2"
         "attn_res_fwd"
+        "dcut_causal_conv1d"
+        "legacy_recurrent_gated_delta_rule"
+        "dcut_recurrent_gated_delta_rule"
         "chunk_fwd_o_vllm"
         "k2q_csr"
         "hisparse_resolve_residency"
@@ -175,6 +178,9 @@ elif [[ "$SOC_VERSION" =~ ^ascend910_93 ]]; then
         "grouped_matmul_swiglu_quant"
         "grouped_matmul_swiglu_quant_v2"
         "attn_res_fwd"
+        "dcut_causal_conv1d"
+        "legacy_recurrent_gated_delta_rule"
+        "dcut_recurrent_gated_delta_rule"
         "chunk_fwd_o_vllm"
         "k2q_csr"
         "hisparse_resolve_residency"
@@ -216,6 +222,9 @@ elif [[ "$SOC_VERSION" =~ ^ascend950 ]]; then
         "grouped_matmul_situ_quant"
         "indexer_compress_epilog_v2"
         "attn_res_fwd"
+        "dcut_causal_conv1d"
+        "legacy_recurrent_gated_delta_rule"
+        "dcut_recurrent_gated_delta_rule"
         "chunk_fwd_o_vllm"
         "k2q_csr"
         "qsa_union_inputs"
@@ -229,6 +238,10 @@ else
     # currently, no custom aclnn ops for other series
     log "no custom ACLNN ops configured for SOC_VERSION=${SOC_VERSION}; skip build_aclnn"
     exit 0
+fi
+
+if [[ "$SOC_ARG" != "ascend310p" ]]; then
+    python3 "${ROOT_DIR}/csrc/scripts/prepare_legacy_gdn.py" "${ROOT_DIR}/csrc" || exit 1
 fi
 
 log_selected_ops

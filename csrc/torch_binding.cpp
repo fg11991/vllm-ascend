@@ -59,6 +59,11 @@
 #include "moe/situ_mx_quant/situ_mx_quant_torch_adpt.h"
 #include "moe/grouped_matmul_situ_quant/grouped_matmul_situ_quant_torch_adpt.h"
 #include "moe/grouped_matmul_situ_quant_msd/grouped_matmul_situ_quant_msd_torch_adpt.h"
+#ifdef VLLM_ASCEND_ENABLE_DCUT_GDN
+#include "moe/dcut_causal_conv1d/dcut_causal_conv1d_torch_adpt.h"
+#include "attention/legacy_recurrent_gated_delta_rule/legacy_recurrent_gated_delta_rule_torch_adpt.h"
+#include "attention/dcut_recurrent_gated_delta_rule/dcut_recurrent_gated_delta_rule_torch_adpt.h"
+#endif
 #include <c10/core/Device.h>
 #include <c10/core/Scalar.h>
 #include <c10/util/Exception.h>
@@ -2927,6 +2932,51 @@ TORCH_LIBRARY_EXPAND(CONCAT(_C, _ascend), ops)
     ops.def("get_physical_device_id(int user_device_id) -> int");
     ops.impl("get_physical_device_id", c10::DispatchKey::CompositeExplicitAutograd,
              &vllm_ascend::get_physical_device_id);
+
+#ifdef VLLM_ASCEND_ENABLE_DCUT_GDN
+    ops.def(
+        "npu_recurrent_gated_delta_rule(Tensor query, "
+        "                               Tensor key, "
+        "                               Tensor value, "
+        "                               Tensor(a!) state, "
+        "                               *, "
+        "                               Tensor? beta=None, "
+        "                               float? scale=None, "
+        "                               Tensor? actual_seq_lengths=None, "
+        "                               Tensor? ssm_state_indices=None, "
+        "                               Tensor? num_accepted_tokens=None, "
+        "                               Tensor? g=None, "
+        "                               Tensor? gk=None) -> Tensor");
+    ops.impl("npu_recurrent_gated_delta_rule", torch::kPrivateUse1, &vllm_ascend::npu_legacy_recurrent_gated_delta_rule);
+
+    ops.def(
+        "npu_dcut_recurrent_gated_delta_rule(Tensor query, "
+        "                                    Tensor key, "
+        "                                    Tensor value, "
+        "                                    Tensor(a!) state, "
+        "                                    *, "
+        "                                    Tensor? beta=None, "
+        "                                    float? scale=None, "
+        "                                    Tensor? query_start_loc=None, "
+        "                                    Tensor? ssm_state_indices=None, "
+        "                                    Tensor? num_accepted_tokens=None, "
+        "                                    Tensor? g=None, "
+        "                                    Tensor? gk=None, "
+        "                                    bool zero_padded_output=False) -> Tensor");
+    ops.impl("npu_dcut_recurrent_gated_delta_rule", torch::kPrivateUse1,
+             &vllm_ascend::npu_dcut_recurrent_gated_delta_rule);
+
+    ops.def(
+        "npu_dcut_causal_conv1d(Tensor(a!) output, Tensor x, "
+        "                         Tensor weight, Tensor(b!) conv_state, "
+        "                         Tensor? bias=None, "
+        "                         Tensor? query_start_loc=None, "
+        "                         Tensor? cache_indices=None, "
+        "                         Tensor? num_accepted_tokens=None, "
+        "                         int activation_mode=0, "
+        "                         int pad_slot_id=-1) -> Tensor(a!)");
+    ops.impl("npu_dcut_causal_conv1d", torch::kPrivateUse1, &vllm_ascend::npu_dcut_causal_conv1d);
+#endif
 
     // vLLM-Ascend custom ops
     // Gemma RmsNorm

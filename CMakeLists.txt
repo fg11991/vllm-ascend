@@ -186,6 +186,10 @@ if(SOC_VERSION MATCHES "ascend310p.*")
     target_compile_definitions(vllm_ascend_C PRIVATE -DASCEND_PLATFORM_310P)
 endif()
 
+if(SOC_VERSION MATCHES "^ascend(910b|910_93|950)")
+    target_compile_definitions(vllm_ascend_C PRIVATE VLLM_ASCEND_ENABLE_DCUT_GDN)
+endif()
+
 if(NOT (SOC_VERSION MATCHES "ascend310p.*|ascend950"))
     target_compile_definitions(vllm_ascend_C PRIVATE -DVLLM_ENABLE_ATB_AND_DIRECT_KERNELS)
 endif()

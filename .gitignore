@@ -238,3 +238,6 @@ csrc/third_party/
 
 # local build cache
 .vllm_ascend/
+
+# Namespaced build input generated from the archived legacy GDN sources.
+/csrc/attention/legacy_recurrent_gated_delta_rule/
