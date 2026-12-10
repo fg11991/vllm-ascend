@@ -28,6 +28,7 @@ def _spec(vllm_config, draft_hf_config) -> AscendDSparkSpeculator:
     spec = AscendDSparkSpeculator.__new__(AscendDSparkSpeculator)
     spec.vllm_config = vllm_config
     spec.draft_model_config = SimpleNamespace(hf_config=draft_hf_config)
+    spec._d2t_scatter_index = None
     vllm_config.speculative_config = SimpleNamespace(draft_model_config=spec.draft_model_config)
     return spec
 
