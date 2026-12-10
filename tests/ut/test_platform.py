@@ -3283,7 +3283,7 @@ def test_qwen_fa4_target_and_draft_selection(monkeypatch, blocker):
         sparse_kv_offload_config=SimpleNamespace(enabled=False),
         kvpp_config=SimpleNamespace(size=1),
         xlite_graph_config=SimpleNamespace(enabled=False),
-        finegrained_tp_config=SimpleNamespace(lmhead_tensor_parallel_size=2 if blocker == "av_lmhead_tp" else 0),
+        finegrained_tp_config=SimpleNamespace(lmhead_tensor_parallel_size=2 if blocker == "av_lmhead_tp" else 1),
     )
     selector = AttentionSelectorConfig(
         head_size=target_head,

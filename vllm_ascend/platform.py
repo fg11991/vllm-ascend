@@ -1119,7 +1119,7 @@ def _configure_fa4_target_attention(vllm_config: VllmConfig, ascend_config: Asce
             or not compilation.cudagraph_mode.has_full_cudagraphs()
             or model.enforce_eager
             or ascend_config.xlite_graph_config.enabled
-            or ascend_config.finegrained_tp_config.lmhead_tensor_parallel_size > 0
+            or ascend_config.finegrained_tp_config.lmhead_tensor_parallel_size > 1
             or not adaptive_verification_enabled(vllm_config)
         ):
             logger.info_once(
