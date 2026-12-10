@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 from vllm.compilation import breakable_cudagraph
 from vllm.logger import logger
+from vllm.v1.worker.gpu import cudagraph_utils
 from vllm.v1.worker.utils import AttentionGroup, KVBlockZeroer
 
 from vllm_ascend.ascend_config import get_ascend_config
@@ -159,12 +160,16 @@ if TYPE_CHECKING:
 
 @contextmanager
 def torch_cuda_wrapper():
+    current_capture_stream = cudagraph_utils.current_stream
     try:
         torch.cuda.Event = torch.npu.Event
         torch.cuda.Stream = torch.npu.Stream
         torch.cuda.stream = torch.npu.stream
         torch.cuda.default_stream = torch.npu.default_stream
         torch.cuda.current_stream = torch.npu.current_stream
+        # The upstream CUDA stream cache is populated by its own CUDA setter.
+        # NPU stream contexts bypass that setter during target and draft capture.
+        cudagraph_utils.current_stream = torch.npu.current_stream
         torch.cuda.graph_pool_handle = torch.npu.graph_pool_handle
         torch.cuda.CUDAGraph = UpdatableGraph
         torch.cuda.graph = torch_npu_graph_wrapper
@@ -179,7 +184,7 @@ def torch_cuda_wrapper():
         logger.info_once("Wrapping torch.cuda with torch.npu.")
         yield
     finally:
-        pass
+        cudagraph_utils.current_stream = current_capture_stream
 
 
 @contextmanager

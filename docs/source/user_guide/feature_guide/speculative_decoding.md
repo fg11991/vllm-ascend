@@ -539,6 +539,38 @@ for a BF16 draft.
       --speculative-config '{"method": "dspark", "model": "deepseek-ai/dspark_qwen3_8b_block7", "num_speculative_tokens": 7, "enforce_eager": true}'
     ```
 
+### Standalone W8A8 drafts
+
+A standalone Qwen3 DSpark draft can use ModelSlim AscendV1
+`W8A8_DYNAMIC` linear weights. Set `"quantization": "ascend"` inside
+`--speculative-config`. The target model's quantization is independent.
+Keep the draft embedding, LM head, Markov head, and confidence head in
+their original dtype. A reduced-vocabulary checkpoint that borrows the
+target LM head must include its `d2t` mapping.
+
+### Parallel-draft attention on Ascend 910B/C
+
+Set `VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK` to select an attention backend
+for eligible non-causal draft layers.
+
+| Value | Backend |
+| --- | --- |
+| `0` | Ordinary attention, the default |
+| `1` | FIA Sink through `omni_custom_ops` with its matching CANN OPP |
+| `2` | FA4 through `flash_attn_npu_4` |
+
+For a Qwen hybrid DSpark target with 256-wide heads, set
+`VLLM_ASCEND_FA4_TARGET_ATTN=1` to use causal FA4 as well. This combination
+uses unquantized NHD KV cache, FP16/BF16 compute, and a 128- or 256-wide
+draft head. For adaptive verification, use a dense target with Mamba
+cache mode `align`, full decode graphs, and a draft with a confidence
+head. Keep `DP=PP=PCP=DCP=1` and include a decode capture size covering
+`max_num_seqs`.
+
+With adaptive verification, the host KV length snapshot is enabled by
+default. Set `VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC=1` to skip it when all
+active target and draft attention groups can consume device lengths.
+
 ### Adaptive verification
 
 Adaptive verification lets DSpark choose how many draft tokens to verify for
@@ -568,12 +600,14 @@ step's accepted-token offset so convolution and recurrent attention resume from
 the correct state. ACL Graph capture uses the same speculative path for one-token
 rows, and padding requests have zero-length GDN queries.
 
-Adaptive GDN verification directly reuses vLLM's Triton recurrent implementation
-with a two-dimensional state table. Its row stride is independent of the current
-query length, so a one-token query can restore the state from an earlier step
-that accepted multiple tokens. The fixed-length path keeps the native recurrent
-operator. This adaptive path requires triton-ascend and is not supported by the
-310P recurrent backend.
+On supported 910B/C configurations, BF16 DSpark uses DCUT to process
+variable-length verification and updates the strided state cache in place.
+Other supported configurations use vLLM's Triton recurrent implementation and
+its two-dimensional state table. For fixed verification, eligible uniform
+requests with 8–15 draft tokens use the legacy Ascend kernel. Shorter rows
+use the existing 034 routes, with the variable-length path handling rows
+whose previous accepted state lies beyond the current query width.
+The 310P recurrent backend does not support adaptive verification.
 
 Ascend declares the device/host query-length mismatch capability and the bounded
 variable-length decode graph capability in its own backend and metadata builder.

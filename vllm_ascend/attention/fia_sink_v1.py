@@ -65,7 +65,6 @@ _FIA_SINK_REQUIRED_OPS = (
     "_npu_fused_infer_attention_sink_metadata",
     "npu_fused_infer_attention_sink",
 )
-_fia_sink_ops_registered = False
 
 # When enabled, non-causal parallel-drafting (DSpark / DFlash) attention is
 # dispatched to npu_fused_infer_attention_sink, which accepts device-side
@@ -78,8 +77,7 @@ _FIA_SINK_ENABLED = envs_ascend.VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK == 1
 
 def _ensure_fia_sink_ops_registered() -> None:
     """Load omni_custom_ops and fail early when its sink ops are unavailable."""
-    global _fia_sink_ops_registered
-    if _fia_sink_ops_registered:
+    if all(hasattr(torch.ops.custom, name) for name in _FIA_SINK_REQUIRED_OPS):
         return
 
     try:
@@ -96,7 +94,6 @@ def _ensure_fia_sink_ops_registered() -> None:
             "omni_custom_ops was imported but the required FIA sink operators "
             f"were not registered: {', '.join(missing_ops)}"
         )
-    _fia_sink_ops_registered = True
 
 
 def _get_or_compute_fia_sink_inputs(

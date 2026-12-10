@@ -310,7 +310,7 @@ class TestFIASinkForwardCache(TestBase):
 
     def test_dependency_failure_is_reported_at_initialization(self):
         with (
-            patch.object(sink_module, "_fia_sink_ops_registered", False),
+            patch.object(sink_module, "torch", SimpleNamespace(ops=SimpleNamespace(custom=SimpleNamespace()))),
             patch.object(sink_module.importlib, "import_module", side_effect=ImportError("missing")),
             self.assertRaisesRegex(RuntimeError, "requires the omni_custom_ops wheel"),
         ):
