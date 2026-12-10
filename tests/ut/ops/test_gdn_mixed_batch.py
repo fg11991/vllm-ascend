@@ -408,9 +408,12 @@ def test_mixed_non_spec_splits_conv_per_slice(initial_state) -> None:
     )
 
 
-@pytest.mark.parametrize("speculative,adaptive", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "speculative,adaptive,recurrent_backend",
+    [(False, False, None), (True, False, None), (True, True, None), (True, False, "legacy"), (True, True, "dcut")],
+)
 @pytest.mark.parametrize("recover", [False, True])
-def test_decode_forward_does_not_reconcat_qkv(speculative, adaptive, recover):
+def test_decode_forward_does_not_reconcat_qkv(speculative, adaptive, recurrent_backend, recover):
     layer = _make_layer()
     layer.use_gdn_recoverssm = recover
     if recover:
@@ -439,6 +442,7 @@ def test_decode_forward_does_not_reconcat_qkv(speculative, adaptive, recover):
         use_upstream_recurrent=adaptive,
         use_upstream_conv=adaptive,
     )
+    metadata.spec_decode_metadata.recurrent_backend = recurrent_backend
     if adaptive:
         metadata.spec_state_indices_tensor = torch.arange(1, 9, dtype=torch.int32).reshape(2, 4)
         conv_metadata = metadata.spec_decode_metadata.spec_causal_conv1d
@@ -459,6 +463,22 @@ def test_decode_forward_does_not_reconcat_qkv(speculative, adaptive, recover):
         if speculative:
             torch.testing.assert_close(kwargs["num_accepted_tokens"], torch.tensor([1, 2], dtype=torch.int32))
         return v.clone()
+
+    def dcut_recurrent(query, key, value, state, **kwargs):
+        torch.testing.assert_close(query, packed[:, :2].reshape(4, 1, 2))
+        torch.testing.assert_close(key, packed[:, 2:4].reshape(4, 1, 2))
+        assert state is layer.kv_cache[1]
+        assert kwargs["ssm_state_indices"] is metadata.spec_state_indices_tensor
+        assert kwargs["query_start_loc"] is conv_metadata.query_start_loc
+        assert kwargs["num_accepted_tokens"].tolist() == [3, 2]
+        assert kwargs["zero_padded_output"]
+        return value.clone()
+
+    def dcut_conv(out, x, *args, **kwargs):
+        assert kwargs["conv_state"] is layer.kv_cache[0]
+        assert kwargs["cache_indices"].shape == (2,)
+        assert kwargs["query_start_loc"] is conv_metadata.query_start_loc
+        out.copy_(x)
 
     def upstream_recurrent(q, k, v, **kwargs):
         torch.testing.assert_close(q[0], packed[:, :2].reshape(4, 1, 2))
@@ -515,26 +535,35 @@ def test_decode_forward_does_not_reconcat_qkv(speculative, adaptive, recover):
             "vllm_ascend.attention.gdn.causal_conv1d_update_varlen", side_effect=lambda x, *a, **k: x.clone()
         ) as varlen_conv,
         patch("vllm_ascend.attention.gdn.recurrent_gated_delta_rule", side_effect=recurrent) as native,
+        patch("vllm_ascend.attention.gdn.legacy_recurrent_gated_delta_rule", side_effect=recurrent) as legacy,
+        patch(
+            "torch.ops._C_ascend.npu_dcut_recurrent_gated_delta_rule", side_effect=dcut_recurrent, create=True
+        ) as dcut,
+        patch("torch.ops._C_ascend.npu_dcut_causal_conv1d", side_effect=dcut_conv, create=True) as conv_dcut,
         patch("vllm_ascend.attention.gdn.fused_recurrent_gated_delta_rule", side_effect=upstream_recurrent) as upstream,
         patch("vllm_ascend.attention.gdn.gdn_recoverssm_verify", side_effect=verify) as recovery,
         patch("vllm_ascend.attention.gdn.maybe_save_kv_layer_to_connector"),
     ):
         AscendGatedDeltaNetAttention._forward_core(layer, packed, torch.zeros(4, 1), torch.zeros(4, 1), output)
     torch.testing.assert_close(output, packed[:, 4:].reshape(4, 1, 2))
-    assert recovery.call_count == int(speculative and recover)
-    assert native.call_count == int(not speculative or (not recover and not adaptive))
-    assert upstream.call_count == int(speculative and adaptive and not recover)
+    expected_recurrent = native
     if speculative:
-        selected_conv = varlen_conv if adaptive else conv
+        expected_recurrent = (
+            recovery
+            if recover
+            else {None: upstream if adaptive else native, "legacy": legacy, "dcut": dcut}[recurrent_backend]
+        )
+    for op in (native, upstream, recovery, legacy, dcut):
+        assert op.call_count == int(op is expected_recurrent)
+
+    selected_conv = conv_dcut if expected_recurrent is dcut else varlen_conv if adaptive else conv
+    for op in (conv_dcut, varlen_conv, conv):
+        assert op.call_count == int(op is selected_conv)
+    if speculative:
         torch.testing.assert_close(
             selected_conv.call_args.kwargs["num_accepted_tokens"],
             torch.tensor([3, 2] if adaptive else [1, 2], dtype=torch.int32),
         )
-    if adaptive:
-        conv.assert_not_called()
-        varlen_conv.assert_called_once()
-    else:
-        varlen_conv.assert_not_called()
 
 
 @pytest.mark.parametrize("mixed,head_dim", [(False, 16), (True, 16), (False, 2)])

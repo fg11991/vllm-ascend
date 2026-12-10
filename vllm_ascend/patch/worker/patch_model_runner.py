@@ -11,6 +11,7 @@ from vllm.v1.worker.gpu.dp_utils import dispatch_cg_and_sync_dp as _dispatch_cg_
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.utils import pad_num_tokens
 from vllm_ascend.worker.utils import copy_kv_cache_blocks_inplace
+from vllm_ascend.worker.v2.spec_decode.dspark.adaptive_verification import adapt_adaptive_verification_manager
 
 
 # TODO: Remove once upstream GPUModelRunner dispatches sharded PCP decode with
@@ -120,6 +121,7 @@ def initialize_kv_cache(
         # split whenever the adaptive budget binds.
         copy_admitted_drafts_to_host=self.batch_sharder is not None,
     )
+    self.adaptive_verification = adapt_adaptive_verification_manager(self.adaptive_verification, self.vllm_config)
 
     block_tables_kwargs = {}
     block_tables_kwargs["dcp_sharded"] = dcp_sharded

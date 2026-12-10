@@ -50,10 +50,10 @@ class AscendInputBuffers(InputBuffers):
             device=device,
         )
 
-        # Create seq_lens_cpu and seq_lens_np.
-        # npu's attention backend still needs seq_lens on CPU side.
+        # FIA may append one synthetic padding request to a saturated batch.
+        self.seq_lens = torch.zeros(max_num_reqs + 1, dtype=torch.int32, device=device)
         self.seq_lens_cpu: torch.Tensor = torch.zeros(
-            max_num_reqs,
+            max_num_reqs + 1,
             dtype=torch.int32,
             device="cpu",
         )

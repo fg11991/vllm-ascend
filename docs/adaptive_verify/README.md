@@ -1,6 +1,6 @@
 # DSpark 动态校验（adaptive verification）
 
-面向 vLLM 0.30 MRV2 的 DSpark 动态校验。正式路径使用上游 cost-argmax 预算、
+面向 vLLM 0.34 的 DSpark 动态校验。正式路径使用上游 cost-argmax 预算、
 设备端 survival top-k 和 ragged full graph；按 confidence 裁剪每个请求的 draft 后缀。
 裁剪会改变每步验证的 token 数，不改变 target 对输出 token 的最终判定。
 
@@ -10,29 +10,29 @@
 export VLLM_USE_V2_MODEL_RUNNER=1
 # 0：原生注意力；1：Omni FIA sink；2：FA4。
 export VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK=2
+export VLLM_ASCEND_FA4_TARGET_ATTN=1
 vllm serve /path/to/Qwen3.6-27B \
   --tensor-parallel-size 4 --max-num-seqs 16 --max-model-len 4096 \
   --enable-prefix-caching --async-scheduling \
+  --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY"}' \
   --speculative-config '{"method":"dspark","model":"/path/to/DSpark",
     "num_speculative_tokens":7,"enable_adaptive_verification":true}'
 ```
 
-`enable_adaptive_verification=true` 选择 Ascend AV manager，图模式默认 `ragged`，
-GDN 请求轴固定为 `max_num_seqs`，host query 边界保留上游的容量上界，真实边界取自设备。
-正常部署不需要 eager 实验开关，也不要添加 `--enforce-eager`。
+`enable_adaptive_verification=true` 使用 vLLM 0.34 的变长图和预算管理。
+上游校验目标 attention 的能力，并要求 full graph。普通 AV 路径使用实测 cost curve。
 FA4 模式需要在 worker 环境安装提供 scheduler metadata API 的 `flash_attn_npu_4`；
 Omni 模式需要 `omni_custom_ops`。
 
 `num_speculative_tokens` 必须与 draft checkpoint 的 `block_size` 一致。
-Ascend AV 适配覆盖 K=1..15、PP=PCP=DCP=1、无 LoRA/DBO 的配置；不支持的配置
-默认告警并退回上游 manager。显式指定 `VLLM_ASCEND_DSPARK_EAGER_UPSTREAM_AV=1`
-会对不支持的配置报错；该变量名称为历史兼容保留，不表示默认运行 eager。
+Ascend 的 confidence 修复、诊断及可选 DCUT 路径覆盖 K=1..15、
+PP=PCP=DCP=1、无 LoRA/DBO 的配置。其余组合遵从 vLLM 0.34 的 AV 能力检查。
 
 ## 正式路径的组成
 
-- `av_config.py`：配置准入、ragged 默认模式与请求轴约束。
-- `adaptive_verification.py`：复用上游预算与重分配策略，适配 Ascend streams/events，
-  异步双缓冲 confidence，修复非有限值并中性初始化新请求槽位。
+- `av_config.py`：选择可选 Ascend 适配的配置。
+- `adaptive_verification.py`：保留上游管理器、设备侧预算分配和异步 confidence 拷贝，
+  在写入上游缓冲前修复非有限值，并记录预算。
 - `av_log.py`：按窗口聚合预算、裁剪比例、图模式和 confidence 变化；调用方异步暂存
   设备计数，读取上一窗口，避免日志排空设备队列。
 - runner、GDN builder、Mamba state：固定地址 metadata、inactive tail 清理、零长度
@@ -43,27 +43,19 @@ Ascend AV 适配覆盖 K=1..15、PP=PCP=DCP=1、无 LoRA/DBO 的配置；不支�
 
 | 变量 | 默认值及作用 |
 | --- | --- |
-| `VLLM_ASCEND_DSPARK_AV_GRAPH` | 空值等价 `ragged`；`uniform`/`none` 仅用于显式对照 |
 | `VLLM_ASCEND_DSPARK_AV_ADAPT` | 1；0 退回上游 manager |
-| `VLLM_ASCEND_DSPARK_GDN_FIXED_AXIS` | 0；ragged 模式始终固定，不受此值影响 |
 | `VLLM_ASCEND_DSPARK_AV_TP_BROADCAST` | 0；1 每步广播 confidence，供排查 rank 分歧 |
-| `VLLM_ASCEND_DSPARK_AV_KEEP_PIECEWISE` | 0；1 保留上游强制的 FULL_AND_PIECEWISE |
-| `VLLM_ASCEND_DSPARK_EAGER_UPSTREAM_AV` | 0；1 对不支持的配置严格报错 |
 | `VLLM_ASCEND_DSPARK_EAGER_AV_LOG_INTERVAL` | 50；聚合日志间隔 |
 
-`graph=none` 的显式对照仍保留合成 cost curve，因为没有图 profile；其预算不能用于
-性能结论。正式图模式使用实测 cost curve。历史 `DSPARK-EAGER-AV` 日志标签保持兼容。
-
-已移除同步 survival-threshold 实验 manager、独立阈值策略、
-`VLLM_ASCEND_DSPARK_EAGER_SURVIVAL_THRESHOLD`、
-`VLLM_ASCEND_DSPARK_AV_CPU_UPPER_BOUND` 及只为该实验存在的精确 host 边界回读。
-运行脚本应删除这两个已退休变量；整网验证改用下文的 full-graph 脚本。
+0.30 的 `AV_GRAPH`、`AV_KEEP_PIECEWISE`、`EAGER_UPSTREAM_AV` 和
+`GDN_FIXED_AXIS` 已移除。通过 vLLM 的 `--compilation-config` 选择支持的图模式。
+历史 `DSPARK-EAGER-AV` 日志标签继续用于诊断。
 
 ## 图与状态的正确性契约
 
 1. 每个真实 decode 请求至少保留 anchor，只能裁剪 draft 后缀。
 2. 上轮 accepted-state 选择不能按本轮裁剪后长度截断，包括本轮零 draft 的请求。
-3. padding 请求行保持固定轴，以零长度和无效状态索引成为 no-op；不能写真实状态/KV。
+3. padding 请求行保持固定轴，以零长度和无效状态索引跳过计算；不能写真实状态/KV。
 4. capture 与 replay 使用固定地址 buffer，批次收缩时清理 inactive tail；每个 KV 组
    分别清理其捕获缓冲区，即使共享批次计划也不能省略清理。
 5. target uniform、target ragged 与 drafter descriptor 隔离。混合 prefill/decode
@@ -119,7 +111,7 @@ python -m pytest --noconftest -q \
 NPU 算子与 replay 对照（需要真实 NPU 和已重编译的算子）：
 
 ```bash
-ASCEND_RT_VISIBLE_DEVICES=0 python -m pytest --noconftest -q \
+ASCEND_RT_VISIBLE_DEVICES=4 python -m pytest --noconftest -q \
   tests/e2e/nightly/single_node/ops/singlecard_ops/test_dcut_gdn_varlen.py \
   tests/e2e/nightly/single_node/ops/singlecard_ops/test_dcut_state_stride.py
 ```
@@ -127,7 +119,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 python -m pytest --noconftest -q \
 整网 full-graph 验证与吞吐测量分开执行：
 
 ```bash
-export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3
+export ASCEND_RT_VISIBLE_DEVICES=4,5,6,7
 export VLLM_TEST_QWEN36_MODEL=/path/to/Qwen3.6-27B
 export VLLM_TEST_DSPARK_MODEL=/path/to/DSpark
 python examples/dspark_adaptive_verify.py
@@ -138,7 +130,3 @@ python examples/dspark_adaptive_verify_throughput.py --concurrency 16 --repeats 
 同时测量 baseline 自身的重复性。没有裁剪的数据不能证明裁剪路径正确，返回
 `INCONCLUSIVE`；confidence 冻结也会失败。吞吐脚本单独报告 TPS、接受长度及实测
 cost curve 的可达变化范围；接受率降低本身不是错误，也不能单凭 TPOT 判断收益。
-
-此前服务器已完成 D-Cut 编译及变长算子验证；用户已确认 #34 连续请求无乱码且接受率
-正常，并在 #35 清理旧接口、重编译后确认功能正常。历史验证不等于本次清理后的新一轮
-NPU 整网测试；本次整理的本地验证范围见提交说明及适配介绍 Discussion。

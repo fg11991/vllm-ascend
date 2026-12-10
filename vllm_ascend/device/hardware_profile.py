@@ -100,6 +100,7 @@ class HardwareCapability(Enum):
     DSV4_COMPRESSED_CACHE = auto()
     # Use the DeepSeek-V4.1 mixed-quant cache and packaged QLI/QSMLA ABI.
     DSV41_PACKED_CACHE = auto()
+    FA4_CAUSAL_DEVICE_LENGTHS = auto()
     # Triton RMS/dot/gate/residual fusion for unrotated Engram inputs.
     ENGRAM_UNROTATED_GATE = auto()
     # Separate inverse-rotation MatMul followed by a chunked fused A3 gate.
@@ -380,6 +381,7 @@ _FP8_WEIGHT_FORMATS = _INT4_WEIGHT_FORMATS | {
 
 _STANDARD_CAPABILITIES = frozenset(
     {
+        HardwareCapability.FA4_CAUSAL_DEVICE_LENGTHS,
         HardwareCapability.AUTO_ENABLE_CUSTOM_OPS,
         HardwareCapability.ATB_EXTENSIONS,
         HardwareCapability.ATB_WARMUP,

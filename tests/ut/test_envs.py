@@ -110,3 +110,12 @@ class TestEnvVariables(TestBase):
                         os.environ.pop(var_name, None)
                     else:
                         os.environ[var_name] = original_val
+
+
+def test_dspark_attention_backend_compatibility(monkeypatch):
+    name = "VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK"
+    monkeypatch.delenv(name, raising=False)
+    assert envs_ascend.VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK == 0
+    for mode in range(3):
+        monkeypatch.setenv(name, str(mode))
+        assert mode == envs_ascend.VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK

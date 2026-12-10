@@ -25,8 +25,7 @@ carries no ``lm_head`` weights at all.
 
 Serving therefore has to do two things before the draft can propose anything:
 check that the mapping is real and usable, and reproduce the row slice training
-used. Both run once at load time and are shared by the v1 proposer and the v2
-speculator, which reach them from different places but need identical behavior.
+used. Both run once at load time in the MRV2 draft speculator.
 """
 
 import torch
@@ -60,8 +59,7 @@ def settle_reduced_vocab_lm_head(
     with, every proposed id is read through it -- and the head is filled from the
     kept target rows unless the checkpoint already shipped its own.
 
-    Callers are the draft-model load paths of both model runners, which differ in
-    where they hook but not in what has to happen.
+    Called from the MRV2 draft-model load path.
     """
     if getattr(draft_model, "draft_id_to_target_id", None) is None:
         return

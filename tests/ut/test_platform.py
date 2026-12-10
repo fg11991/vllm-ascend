@@ -17,15 +17,18 @@ from vllm.platforms.interface import Platform
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from vllm.v1.attention.selector import AttentionSelectorConfig  # type: ignore
 from vllm.v1.core.kv_cache_planning import DefaultKVCacheConfigBuilder
+from vllm.v1.kv_cache_interface import KVCacheSpecKind
 
 from tests.ut.base import TestBase
 from tests.ut.graph_dispatch_fixture import CudagraphDispatcher
 from vllm_ascend.ascend_config import EplbConfig
 from vllm_ascend.ascend_forward_context import MoECommType, override_mrv2_in_profile_run
+from vllm_ascend.attention import fa4_v1, fia_sink_v1
 from vllm_ascend.core.kv_cache_config_builder import AscendKVCacheConfigBuilder
 from vllm_ascend.device.hardware_profile import get_hardware_profile
 from vllm_ascend.platform import (
     NPUPlatform,
+    _configure_fa4_target_attention,
     _install_device_id_narrowing,
     _narrow_visible_devices_to_device_ids,
     _normalize_sleep_backend,
@@ -3177,3 +3180,143 @@ class TestNarrowVisibleDevices(TestBase):
             args = parser.parse_args(["--device-ids", "1", "--data-parallel-backend", "ray"])
             self.assertEqual(os.environ["ASCEND_RT_VISIBLE_DEVICES"], "4,5")
         self.assertEqual(args.device_ids, [1])
+
+
+@pytest.mark.parametrize(
+    "mode,expected",
+    [
+        (0, "vllm_ascend.attention.attention_v1.AscendAttentionBackend"),
+        (1, "vllm_ascend.attention.fia_sink_v1.AscendFIASinkBackend"),
+        (2, "vllm_ascend.attention.fa4_v1.AscendFA4Backend"),
+    ],
+)
+def test_parallel_draft_attention_backend_selection(monkeypatch, mode, expected):
+    monkeypatch.setenv("VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK", str(mode))
+    selector = AttentionSelectorConfig(
+        head_size=128, dtype=torch.bfloat16, kv_cache_dtype="auto", block_size=None, use_non_causal=True
+    )
+    with (
+        patch.object(fa4_v1, "_FA4_ENABLED", mode == 2),
+        patch.object(fia_sink_v1, "_FIA_SINK_ENABLED", mode == 1),
+        patch("vllm_ascend.platform._validate_fa3_backend", return_value=False),
+        patch(
+            "vllm_ascend.platform.get_current_hardware_profile", return_value=get_hardware_profile(AscendDeviceType.A3)
+        ),
+    ):
+        selected = NPUPlatform.get_attn_backend_cls(None, selector)
+    assert selected == expected
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        None,
+        "flag_off",
+        "dcp",
+        "kv_quant",
+        "target_head",
+        "target_dtype",
+        "draft_head",
+        "draft_kv_quant",
+        "av_ragged",
+        "av_upstream",
+        "av_dp",
+        "av_cache_none",
+        "av_lmhead_tp",
+        "av_moe",
+        "av_capture_too_large",
+        "av_draft_backend",
+        "av_no_confidence_head",
+    ],
+)
+def test_qwen_fa4_target_and_draft_selection(monkeypatch, blocker):
+    monkeypatch.setenv("VLLM_ASCEND_FA4_TARGET_ATTN", "0" if blocker == "flag_off" else "1")
+    monkeypatch.setenv("VLLM_ASCEND_DSPARK_AV_ADAPT", "0" if blocker == "av_upstream" else "1")
+    use_av = bool(blocker and blocker.startswith("av_"))
+    expect_fa4 = blocker in (None, "av_ragged")
+    target_head = 128 if blocker == "target_head" else 256
+    target_dtype = torch.float32 if blocker == "target_dtype" else torch.bfloat16
+    draft_head = 64 if blocker == "draft_head" else 128
+    draft_kv_dtype = "fp8" if blocker == "draft_kv_quant" else None
+    target_kv_dtype = "fp8" if blocker == "kv_quant" else "auto"
+    config = SimpleNamespace(
+        model_config=SimpleNamespace(
+            architecture="Qwen3_5ForConditionalGeneration",
+            get_head_size=lambda: target_head,
+            dtype=target_dtype,
+            is_moe=blocker == "av_moe",
+            enforce_eager=False,
+        ),
+        speculative_config=SimpleNamespace(
+            method="dspark",
+            use_dspark=lambda: True,
+            enable_adaptive_verification=use_av,
+            num_speculative_tokens=7,
+            draft_model_config=SimpleNamespace(
+                get_head_size=lambda: draft_head,
+                dtype=torch.bfloat16,
+                hf_config=SimpleNamespace(enable_confidence_head=blocker != "av_no_confidence_head"),
+            ),
+            attention_backend=AttentionBackendEnum.FLASH_ATTN if blocker == "av_draft_backend" else None,
+            kv_cache_dtype=draft_kv_dtype,
+        ),
+        parallel_config=SimpleNamespace(
+            data_parallel_size=2 if blocker == "av_dp" else 1,
+            pipeline_parallel_size=1,
+            prefill_context_parallel_size=1,
+            decode_context_parallel_size=2 if blocker == "dcp" else 1,
+        ),
+        cache_config=SimpleNamespace(
+            cache_dtype=target_kv_dtype, mamba_cache_mode="none" if blocker == "av_cache_none" else "align"
+        ),
+        attention_config=SimpleNamespace(backend_per_kind={}),
+        compilation_config=SimpleNamespace(
+            cudagraph_mode=CUDAGraphMode.FULL_DECODE_ONLY,
+            cudagraph_capture_sizes=[8, 256] if blocker == "av_capture_too_large" else [8, 16],
+        ),
+        scheduler_config=SimpleNamespace(max_num_seqs=16),
+        uniform_decode_query_len=8,
+        kv_transfer_config=None,
+        lora_config=None,
+    )
+    ascend_config = SimpleNamespace(
+        sparse_kv_offload_config=SimpleNamespace(enabled=False),
+        kvpp_config=SimpleNamespace(size=1),
+        xlite_graph_config=SimpleNamespace(enabled=False),
+        finegrained_tp_config=SimpleNamespace(lmhead_tensor_parallel_size=2 if blocker == "av_lmhead_tp" else 0),
+    )
+    selector = AttentionSelectorConfig(
+        head_size=target_head,
+        dtype=target_dtype,
+        kv_cache_dtype=target_kv_dtype,
+        block_size=None,
+        use_adaptive_verification=use_av,
+    )
+    draft_selector = selector._replace(
+        head_size=draft_head,
+        dtype=torch.bfloat16,
+        kv_cache_dtype=draft_kv_dtype or target_kv_dtype,
+        use_non_causal=True,
+        use_adaptive_verification=False,
+    )
+    with (
+        patch.object(fa4_v1, "_FA4_ENABLED", False),
+        patch.object(fia_sink_v1, "_FIA_SINK_ENABLED", False),
+        patch("vllm_ascend.platform._validate_fa3_backend", return_value=False),
+        patch(
+            "vllm_ascend.platform.get_current_hardware_profile", return_value=get_hardware_profile(AscendDeviceType.A2)
+        ),
+    ):
+        _configure_fa4_target_attention(config, ascend_config)
+        selected = config.attention_config.backend_per_kind.get(KVCacheSpecKind.FULL_ATTENTION.value)
+        if expect_fa4:
+            assert selected is AttentionBackendEnum.CUSTOM
+        else:
+            assert selected is None
+        target = NPUPlatform.get_attn_backend_cls(selected, selector)
+        draft = NPUPlatform.get_attn_backend_cls(selected, draft_selector)
+    if expect_fa4:
+        assert target.endswith(".AscendFA4TargetBackend")
+        assert draft.endswith(".AscendFA4Backend")
+    else:
+        assert target == draft == "vllm_ascend.attention.attention_v1.AscendAttentionBackend"

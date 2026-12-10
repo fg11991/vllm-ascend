@@ -90,6 +90,21 @@ env_variables: dict[str, Callable[[], Any]] = {
     # Control the aclrtMemcpyBatchAsync compile path for KV cache offloading.
     # "1": force enable, "0": force disable, None: auto-detect from CANN headers.
     "VLLM_ASCEND_ENABLE_BATCH_MEMCPY": lambda: os.getenv("VLLM_ASCEND_ENABLE_BATCH_MEMCPY", None),
+    # DSpark compatibility switches retained for existing deployment scripts.
+    # Adapt Ascend-specific graph state and AV diagnostics. 0/1, default 1.
+    "VLLM_ASCEND_DSPARK_AV_ADAPT": lambda: _bool_env("VLLM_ASCEND_DSPARK_AV_ADAPT", True),
+    # Broadcast confidence before making a TP-wide AV decision. 0/1, default 0.
+    "VLLM_ASCEND_DSPARK_AV_TP_BROADCAST": lambda: _bool_env("VLLM_ASCEND_DSPARK_AV_TP_BROADCAST", False),
+    # Number of steps between aggregated AV diagnostics. Default 50, 0 disables logging.
+    "VLLM_ASCEND_DSPARK_EAGER_AV_LOG_INTERVAL": lambda: int(
+        os.getenv("VLLM_ASCEND_DSPARK_EAGER_AV_LOG_INTERVAL", "50")
+    ),
+    # Non-causal parallel draft attention: 0 ordinary (default), 1 FIA Sink, 2 FA4.
+    "VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK": lambda: int(os.getenv("VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK", "0")),
+    # Use causal FA4 for a supported Qwen DSpark target. 0/1, default 0.
+    "VLLM_ASCEND_FA4_TARGET_ATTN": lambda: _bool_env("VLLM_ASCEND_FA4_TARGET_ATTN", False),
+    # Bypass the host length snapshot on the FA4 adaptive lane. 0/1, default 0.
+    "VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC": lambda: _bool_env("VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC", False),
 }
 
 # end-env-vars-definition

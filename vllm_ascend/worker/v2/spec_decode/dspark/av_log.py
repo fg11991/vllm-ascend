@@ -128,7 +128,7 @@ class AVLogger:
             modes = ",".join(f"{name}={count}" for name, count in sorted(self._graph_modes.items()))
             suffix += f" | graph={modes}"
         if self._untrusted:
-            suffix = f" | untrusted_rows={self._untrusted}"
+            suffix += f" | untrusted_rows={self._untrusted}"
             if self._out_of_range:
                 suffix += f" (out_of_range={self._out_of_range})"
         logger.warning(

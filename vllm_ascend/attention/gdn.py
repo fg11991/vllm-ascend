@@ -37,7 +37,7 @@ from vllm.third_party.flash_linear_attention.ops.l2norm import l2norm_fwd
 from vllm.triton_utils import triton
 from vllm.v1.attention.backend import AttentionBackend, AttentionMetadata  # type: ignore
 from vllm.v1.attention.backends.gdn_attn import GDNAttentionMetadata
-from vllm.v1.attention.backends.utils import PAD_SLOT_ID
+from vllm.v1.attention.backends.utils import NULL_BLOCK_ID, PAD_SLOT_ID
 
 from vllm_ascend.attention.gdn_attn_builder import AscendGDNFusedAttentionBackend, AscendGDNPCPBackend
 from vllm_ascend.attention.gdn_recoverssm_metadata import AscendGDNRecoverSSMAttentionBackend
@@ -52,6 +52,7 @@ from vllm_ascend.device.hardware_profile import (
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.attention_fence import record_attention_compute_start
 from vllm_ascend.ops.gdn_checkpoint import ensure_gdn_checkpoint_workspace, run_gdn_checkpoint_prefill
+from vllm_ascend.ops.gdn_recurrent import legacy_recurrent_gated_delta_rule
 from vllm_ascend.ops.triton.fla.chunk import chunk_gated_delta_rule
 from vllm_ascend.ops.triton.fla.fused_qkvzba_split_reshape import fused_qkvzba_split_reshape_cat
 from vllm_ascend.ops.triton.fla.utils import clear_ssm_states
@@ -666,11 +667,15 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         # Select the recurrent backend before splitting QKV so only the native
         # fused API receives strided views; fallback inputs remain contiguous.
         use_recoverssm = has_spec_decode and getattr(self, "use_gdn_recoverssm", False)
-        use_upstream_recurrent = has_spec_decode and attn_metadata.spec_decode_metadata.use_upstream_recurrent
+        spec_decode = attn_metadata.spec_decode_metadata if has_spec_decode else None
+        recurrent_backend = None if use_recoverssm else getattr(spec_decode, "recurrent_backend", None)
+        use_dcut = recurrent_backend == "dcut"
+        use_upstream_recurrent = spec_decode is not None and spec_decode.use_upstream_recurrent
         recurrent_dt_bias = getattr(self, "_recurrent_dt_bias_fp32", self.dt_bias)
         fuse_recurrent = (
-            # The upstream fallback consumes preprocessed gate/beta and Q/K.
+            # The strided fallback and custom kernels consume preprocessed gates and Q/K.
             not use_upstream_recurrent
+            and recurrent_backend is None
             and not use_recoverssm
             and mixed_qkv.dtype == torch.bfloat16
             and self.head_k_dim == 128
@@ -708,28 +713,38 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
             conv_head_num = (2 * self.num_k_heads + self.num_v_heads) // self.tp_size
 
         # 1.1: Process the multi-query part
-        if has_spec_decode:
-            spec_causal_conv1d_meta = attn_metadata.spec_decode_metadata.spec_causal_conv1d
-            spec_query_start_loc_device = spec_causal_conv1d_meta.query_start_loc
+        if spec_decode is not None:
+            spec_causal_conv1d_meta = spec_decode.spec_causal_conv1d
             output_spec = torch.empty_like(mixed_qkv_spec)
-            conv_update = (
-                causal_conv1d_update_varlen
-                if attn_metadata.spec_decode_metadata.use_upstream_conv
-                else causal_conv1d_update
-            )
-            output_spec = conv_update(
-                mixed_qkv_spec,
-                self_kv_cache[0],
-                conv_weights_T,
-                bias=self.conv1d.bias,
-                activation="silu" if self.activation else None,
-                conv_state_indices=_normalize_causal_cache_indices(spec_causal_conv1d_meta.cache_indices),
-                num_accepted_tokens=spec_causal_conv1d_meta.num_accepted_tokens,
-                query_start_loc=spec_query_start_loc_device,
-                max_query_len=self.num_spec + 1,
-                null_block_id=0,
-                out=output_spec,
-            )
+            conv_indices = _normalize_causal_cache_indices(spec_causal_conv1d_meta.cache_indices)
+            if use_dcut:
+                torch.ops._C_ascend.npu_dcut_causal_conv1d(
+                    output_spec,
+                    mixed_qkv_spec,
+                    conv_weights_T,
+                    conv_state=self_kv_cache[0],
+                    bias=self.conv1d.bias,
+                    query_start_loc=spec_causal_conv1d_meta.query_start_loc,
+                    cache_indices=conv_indices,
+                    num_accepted_tokens=spec_causal_conv1d_meta.num_accepted_tokens,
+                    activation_mode=int(bool(self.activation)),
+                    pad_slot_id=NULL_BLOCK_ID,
+                )
+            else:
+                conv_update = causal_conv1d_update_varlen if spec_decode.use_upstream_conv else causal_conv1d_update
+                output_spec = conv_update(
+                    mixed_qkv_spec,
+                    self_kv_cache[0],
+                    conv_weights_T,
+                    bias=self.conv1d.bias,
+                    activation="silu" if self.activation else None,
+                    conv_state_indices=conv_indices,
+                    num_accepted_tokens=spec_causal_conv1d_meta.num_accepted_tokens,
+                    query_start_loc=spec_causal_conv1d_meta.query_start_loc,
+                    max_query_len=self.num_spec + 1,
+                    null_block_id=NULL_BLOCK_ID,
+                    out=output_spec,
+                )
             mixed_qkv_spec = output_spec
 
         # A head-sharded layer already sees every request in causal order.
@@ -936,7 +951,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         num_decode_tokens = attn_metadata.num_decode_tokens
 
         # 2.1: Process the multi-query part
-        if has_spec_decode:
+        if spec_decode is not None:
             if use_recoverssm:
                 assert a_spec is not None
                 assert b_spec is not None
@@ -960,7 +975,21 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                 if not fuse_recurrent:
                     query_spec = l2norm_fwd(query_spec)
                     key_spec = l2norm_fwd(key_spec)
-                if use_upstream_recurrent:
+                if use_dcut:
+                    core_attn_out_spec = torch.ops._C_ascend.npu_dcut_recurrent_gated_delta_rule(
+                        query=query_spec.squeeze(0),
+                        key=key_spec.squeeze(0),
+                        value=value_spec.squeeze(0),
+                        state=ssm_state,
+                        g=g_spec.squeeze(0),
+                        beta=beta_spec.squeeze(0),
+                        scale=key_spec.shape[-1] ** -0.5,
+                        query_start_loc=spec_causal_conv1d_meta.query_start_loc,
+                        ssm_state_indices=spec_state_indices_tensor.contiguous(),
+                        num_accepted_tokens=spec_causal_conv1d_meta.num_accepted_tokens.to(torch.int32),
+                        zero_padded_output=True,
+                    ).unsqueeze(0)
+                elif use_upstream_recurrent:
                     # The native packed-index API bounds accepted_prev by the
                     # current query length. Reuse vLLM's strided state-table API
                     # for adaptive graphs, whose next query may be only one token.
@@ -978,8 +1007,12 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                         num_accepted_tokens=spec_causal_conv1d_meta.num_accepted_tokens,
                     )
                 else:
-                    actual_seq_lengths = attn_metadata.spec_decode_metadata.actual_seq_lengths
-                    core_attn_out_spec = recurrent_gated_delta_rule(
+                    recurrent_op = (
+                        legacy_recurrent_gated_delta_rule
+                        if recurrent_backend == "legacy"
+                        else recurrent_gated_delta_rule
+                    )
+                    core_attn_out_spec = recurrent_op(
                         query_spec.squeeze(0),
                         key_spec.squeeze(0),
                         value_spec.squeeze(0),
@@ -987,7 +1020,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                         g=g_spec.squeeze(0),
                         beta=beta_spec.squeeze(0),
                         scale=key_spec.shape[-1] ** -0.5,
-                        actual_seq_lengths=actual_seq_lengths,
+                        actual_seq_lengths=spec_decode.actual_seq_lengths,
                         ssm_state_indices=_flatten_recurrent_state_indices(
                             spec_state_indices_tensor,
                             query_spec.shape[1],

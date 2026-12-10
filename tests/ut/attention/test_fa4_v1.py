@@ -154,7 +154,7 @@ def test_builder_requires_parallel_drafting_and_loads_fa4():
 
 def test_target_builder_uses_fa4_causal_mask():
     builder = AscendFA4TargetMetadataBuilder.__new__(AscendFA4TargetMetadataBuilder)
-    builder.pcp_enabled = False
+    builder.use_pcp = False
     builder.kv_cache_spec = None
     builder.model_config = SimpleNamespace(runner_type="generate")
     builder.attn_mask_builder = MagicMock()

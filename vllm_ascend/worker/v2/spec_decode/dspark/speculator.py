@@ -56,6 +56,7 @@ from vllm_ascend.worker.v2.spec_decode.pcp_utils import (
     build_dspark_draft_config,
     prepare_replicated_draft_profile_inputs,
 )
+from vllm_ascend.worker.v2.spec_decode.vocab_mapping import settle_reduced_vocab_lm_head
 
 
 class AscendDSparkSpeculator(LmheadTPDraftSamplingMixin, DSparkSpeculator):
@@ -113,6 +114,8 @@ class AscendDSparkSpeculator(LmheadTPDraftSamplingMixin, DSparkSpeculator):
         if hasattr(model, "configure_target_aux_hidden_capture"):
             model.configure_target_aux_hidden_capture(target_model)
 
+        if getattr(model, "draft_id_to_target_id", None) is not None:
+            settle_reduced_vocab_lm_head(model, target_model, self.vllm_config.model_config.get_vocab_size())
         self._lmhead_tp_wrap_draft_logits(model)
 
         return model

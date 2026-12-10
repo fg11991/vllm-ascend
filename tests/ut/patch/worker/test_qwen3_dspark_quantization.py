@@ -13,10 +13,10 @@ from vllm_ascend.quantization.methods.w8a8.w8a8_dynamic import AscendW8A8Dynamic
 
 
 @pytest.mark.parametrize(
-    ("draft_model", "use_v2_model_runner", "expected"),
-    [("draft", True, "ascend"), ("target", True, None), ("draft", False, None)],
+    ("draft_model", "expected"),
+    [("draft", "ascend"), ("target", None)],
 )
-def test_platform_retains_standalone_dspark_quantization(monkeypatch, draft_model, use_v2_model_runner, expected):
+def test_platform_retains_standalone_dspark_quantization(monkeypatch, draft_model, expected):
     monkeypatch.setattr(vllm_envs, "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS", 3000)
     config = SimpleNamespace(
         model_config=SimpleNamespace(model="target", quantization=None),
@@ -25,7 +25,6 @@ def test_platform_retains_standalone_dspark_quantization(monkeypatch, draft_mode
             quantization="ascend",
             draft_model_config=SimpleNamespace(model=draft_model, hf_config=SimpleNamespace(model_type="qwen3")),
         ),
-        use_v2_model_runner=use_v2_model_runner,
         additional_config=None,
         parallel_config=SimpleNamespace(enable_eplb=False),
         cache_config=None,
@@ -55,7 +54,6 @@ def test_dspark_reuses_draft_quantization_with_runtime_layer_names():
     )
     quant_config.packed_modules_mapping = {"qkv_proj": ["q_proj", "k_proj", "v_proj"]}
     config = SimpleNamespace(
-        use_v2_model_runner=True,
         model_config=SimpleNamespace(model="target", get_total_num_hidden_layers=lambda: 64),
         speculative_config=SimpleNamespace(
             method="dspark",
@@ -88,7 +86,7 @@ def test_dspark_context_kv_buffers_preserve_tp_local_scales(monkeypatch, second_
         scheme = AscendW8A8DynamicLinearMethod() if is_quantized else None
         weight_dtype = torch.int8 if is_quantized else torch.bfloat16
         qkv_proj = SimpleNamespace(
-            weight=torch.arange(index * 6, (index + 1) * 6, dtype=weight_dtype).view(3, 2),
+            weight=torch.arange(index * 6, (index + 1) * 6, dtype=weight_dtype).view(3, 2).t().contiguous(),
             weight_scale=torch.arange(index * 3, (index + 1) * 3, dtype=torch.float32).view(3, 1),
             quant_method=SimpleNamespace(quant_method=scheme),
         )
@@ -98,7 +96,7 @@ def test_dspark_context_kv_buffers_preserve_tp_local_scales(monkeypatch, second_
 
     if second_projection_is_quantized:
         expected_weight = torch.tensor([[2, 4, 8, 10], [3, 5, 9, 11]], dtype=torch.int8)
-        torch.testing.assert_close(model._fused_kv_weight, expected_weight)
-        torch.testing.assert_close(model._fused_kv_weight_scale, torch.tensor([1.0, 2.0, 4.0, 5.0]))
+        torch.testing.assert_close(model._fused_w8a8_kv_weight, expected_weight)
+        torch.testing.assert_close(model._fused_w8a8_kv_scale, torch.tensor([1.0, 2.0, 4.0, 5.0]))
     else:
-        assert model._fused_kv_weight is None
+        assert model._fused_w8a8_kv_weight is None

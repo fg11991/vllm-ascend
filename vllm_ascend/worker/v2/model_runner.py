@@ -74,7 +74,9 @@ from vllm_ascend.attention.attention_c8_mxfp import (
     fill_mxfp_v_scale_cache,
 )
 from vllm_ascend.attention.attention_v1 import AscendAttentionBackend
+from vllm_ascend.attention.fa4_v1 import AscendFA4Backend, AscendFA4TargetBackend
 from vllm_ascend.attention.fa_v1 import AscendFlashAttentionBackend
+from vllm_ascend.attention.fia_sink_v1 import AscendFIASinkBackend
 from vllm_ascend.attention.flashmla import prepare_flashmla_batch_req_state, target_attn_groups_without_draft_flashmla
 from vllm_ascend.attention.mla_v1 import AscendMLABackend
 from vllm_ascend.core.kv_cache_interface import is_circular_kv_cache_spec
@@ -198,6 +200,7 @@ class NPUModelRunner(GPUModelRunner):
         # Adaptive verification uses this flag to apply FIA-specific query
         # boundary and sequence length padding during FULL graph execution.
         self.use_fia = False
+        self._uses_fa4_target = False
         self._target_uses_flashmla = False
         # #56492: inherited dummy runs inspect this even on non-VMM platforms.
         self.extensible_kv_cache = None
@@ -635,6 +638,23 @@ class NPUModelRunner(GPUModelRunner):
         # layers. Building them with target lengths submits unused schedules.
         if draft_layer_names:
             self.attn_groups = target_attn_groups_without_draft_flashmla(self.attn_groups, draft_layer_names)
+            # Parallel draft attention builds metadata with its own query width.
+            # Keep the outer group indices used by the allocator and block tables.
+            self.attn_groups = [
+                [
+                    group
+                    for group in groups
+                    if not (
+                        group.backend in (AscendFA4Backend, AscendFIASinkBackend)
+                        and group.layer_names
+                        and draft_layer_names.issuperset(group.layer_names)
+                    )
+                ]
+                for groups in self.attn_groups
+            ]
+        self._uses_fa4_target = any(
+            group.backend is AscendFA4TargetBackend for groups in self.attn_groups for group in groups
+        )
         self.use_fia = any(
             (group.backend is AscendAttentionBackend or group.backend is AscendMLABackend)
             and any(layer_name not in draft_layer_names for layer_name in group.layer_names)
@@ -1069,7 +1089,11 @@ class NPUModelRunner(GPUModelRunner):
         # Some attention backends like FA3 require query_start_loc to be non-decreasing.
         query_start_loc_np[num_reqs + 1 :] = num_tokens
 
-        if batch_desc.cg_mode == CUDAGraphMode.FULL and not adaptive_verification_manager:
+        if (
+            batch_desc.cg_mode == CUDAGraphMode.FULL
+            and adaptive_verification_manager is None
+            and (not getattr(self, "_uses_fa4_target", False) or self.use_fia)
+        ):
             # This is only required for vllm-ascend.
             query_start_loc_np, num_reqs_padded = self._pad_query_start_loc_for_fia(
                 num_tokens_after_padding,
@@ -1086,6 +1110,9 @@ class NPUModelRunner(GPUModelRunner):
 
         if adaptive_verification_active:
             num_scheduled_draft_tokens = total_num_draft_tokens
+            note_graph_mode = getattr(adaptive_verification_manager, "note_graph_mode", None)
+            if note_graph_mode is not None:
+                note_graph_mode(batch_desc.cg_mode)
             self._log_adaptive_verification_costs(adaptive_verification_manager)
             (
                 cu_num_logits,

@@ -240,6 +240,7 @@ class AscendAttentionMetadataBuilder(AttentionMetadataBuilder[AscendMetadata]):
     # length that will be pulled into the front of the batch.
     reorder_batch_threshold: int = 1
     metadata_cls: type[AscendMetadata] = AscendMetadata
+    requires_attention_mask: bool = True
 
     def __init__(
         self,
@@ -316,12 +317,7 @@ class AscendAttentionMetadataBuilder(AttentionMetadataBuilder[AscendMetadata]):
         block_table = common_attn_metadata.block_table_tensor
 
         # TODO: This will be moved to propose and deleted after fia ops fixed.
-        seq_lens = _select_seq_lens(
-            common_attn_metadata,
-            kv_cache_spec=self.kv_cache_spec,
-            speculative_config=self.speculative_config,
-            vllm_config=self.vllm_config,
-        )
+        seq_lens = self._select_seq_lens(common_attn_metadata)
         slot_mapping = common_attn_metadata.slot_mapping[:num_actual_tokens]
         # this slot_mapping override doesn't work since vllm will override it again. We should fix it vllm.
         # see: https://github.com/vllm-project/vllm/blob/ce88756b967c2c5006746a424c15dd59a284ed8c/vllm/model_executor/layers/attention/cross_attention.py#L117
@@ -335,8 +331,57 @@ class AscendAttentionMetadataBuilder(AttentionMetadataBuilder[AscendMetadata]):
         # groups. Those groups must attend to the complete request.
         causal = common_attn_metadata.causal and not isinstance(self.kv_cache_spec, EncoderOnlyAttentionSpec)
         # Get attn_mask from singleton AttentionMaskBuilder
-        attn_mask = self.attn_mask_builder.get_attention_mask(causal, self.model_config)
+        attn_mask = (
+            self.attn_mask_builder.get_attention_mask(causal, self.model_config)
+            if self.requires_attention_mask
+            else None
+        )
 
+        query_start_loc, actual_seq_lengths_q, seq_lens_list, seq_lens, block_table = self._build_fia_seq_inputs(
+            common_attn_metadata, num_reqs, query_start_loc_cpu, seq_lens, block_table
+        )
+
+        attn_metadata = self.metadata_cls(
+            num_actual_tokens=num_actual_tokens,
+            num_decode_tokens=num_decode_tokens,
+            block_tables=block_table,
+            query_start_loc=query_start_loc,
+            query_start_loc_gpu=common_attn_metadata.query_start_loc,
+            seq_lens_gpu=common_attn_metadata.seq_lens,
+            seq_lens=seq_lens,
+            seq_lens_cpu=seq_lens,
+            seq_lens_list=seq_lens_list,
+            max_query_len=common_attn_metadata.max_query_len,
+            actual_seq_lengths_q=actual_seq_lengths_q,
+            slot_mapping=slot_mapping,
+            attn_mask=attn_mask,
+            attn_state=attn_state,
+            num_prefills=num_prefills,
+            num_decodes=num_decodes,
+            causal=causal,
+            model_runner_type=self.model_config.runner_type,
+        )
+        if pcp_shard_slot_mapping is not None:
+            self._finalize_pcp_metadata(attn_metadata, pcp_shard_slot_mapping)
+        return attn_metadata
+
+    def _select_seq_lens(self, common_attn_metadata: AscendCommonAttentionMetadata) -> torch.Tensor:
+        return _select_seq_lens(
+            common_attn_metadata,
+            kv_cache_spec=self.kv_cache_spec,
+            speculative_config=self.speculative_config,
+            vllm_config=self.vllm_config,
+        )
+
+    def _build_fia_seq_inputs(
+        self,
+        common_attn_metadata: AscendCommonAttentionMetadata,
+        num_reqs: int,
+        query_start_loc_cpu: torch.Tensor,
+        seq_lens: torch.Tensor,
+        block_table: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, list[int] | None, list[int] | None, torch.Tensor, torch.Tensor | None]:
+        """Prepare the host sequence lengths and synthetic padding used by FIA."""
         # Reuse the runner-maintained device boundaries without another H2D.
         query_start_loc = common_attn_metadata.query_start_loc[: num_reqs + 1]
 
@@ -404,29 +449,7 @@ class AscendAttentionMetadataBuilder(AttentionMetadataBuilder[AscendMetadata]):
                 dim=0,
             )
 
-        attn_metadata = self.metadata_cls(
-            num_actual_tokens=num_actual_tokens,
-            num_decode_tokens=num_decode_tokens,
-            block_tables=block_table,
-            query_start_loc=query_start_loc,
-            query_start_loc_gpu=common_attn_metadata.query_start_loc,
-            seq_lens_gpu=common_attn_metadata.seq_lens,
-            seq_lens=seq_lens,
-            seq_lens_cpu=seq_lens,
-            seq_lens_list=seq_lens_list,
-            max_query_len=common_attn_metadata.max_query_len,
-            actual_seq_lengths_q=actual_seq_lengths_q,
-            slot_mapping=slot_mapping,
-            attn_mask=attn_mask,
-            attn_state=attn_state,
-            num_prefills=num_prefills,
-            num_decodes=num_decodes,
-            causal=causal,
-            model_runner_type=self.model_config.runner_type,
-        )
-        if pcp_shard_slot_mapping is not None:
-            self._finalize_pcp_metadata(attn_metadata, pcp_shard_slot_mapping)
-        return attn_metadata
+        return query_start_loc, actual_seq_lengths_q, seq_lens_list, seq_lens, block_table
 
     def _finalize_pcp_metadata(
         self,

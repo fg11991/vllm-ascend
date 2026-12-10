@@ -34,6 +34,7 @@ from vllm.v1.attention.backends.utils import (
 from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheSpec
 
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
+from vllm_ascend.ops.gdn_recurrent import LEGACY_GDN_MAX_VERIFY_TOKENS, select_gdn_recurrent_backend
 from vllm_ascend.ops.recurrent_pcp import PCPRecurrentMetadataBuilderMixin
 from vllm_ascend.ops.triton.fla.utils import (
     prepare_chunk_indices,
@@ -42,6 +43,8 @@ from vllm_ascend.ops.triton.fla.utils import (
     prepare_update_chunk_offsets,
 )
 from vllm_ascend.ops.triton.mamba.gdn_prepare import prepare_gdn
+from vllm_ascend.utils import enable_custom_op
+from vllm_ascend.worker.v2.spec_decode.dspark.av_config import adaptive_verification_enabled
 
 _GDN_CHUNK_SIZE = 64
 _GDN_CHUNK32_SIZE = 32
@@ -185,6 +188,7 @@ class GDNSpecDecodeMetadata:
     use_upstream_recurrent: bool = False
     # Adaptive FULL graphs retain padded token tensors as query lengths vary.
     use_upstream_conv: bool = False
+    recurrent_backend: str | None = None
 
 
 def _build_actual_seq_lengths(
@@ -423,6 +427,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         device: torch.device,
     ):
         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
+        self._dspark_recurrent_backend = self._select_dspark_recurrent_backend(device)
         context = getattr(vllm_config.compilation_config, "static_forward_context", {}) or {}
         self._ascend_gdn_checkpoints = (
             bool(layer_names)
@@ -492,6 +497,31 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
             self.non_spec_actual_seq_lengths = torch.empty(
                 (sequence_index_capacity + 1,), dtype=torch.int32, device=device
             )
+
+    def _select_dspark_recurrent_backend(self, device: torch.device) -> str | None:
+        spec = self.speculative_config
+        if (
+            not self._USE_COMMON_KERNEL_METADATA
+            or device.type != "npu"
+            or getattr(spec, "method", None) != "dspark"
+            or self.vllm_config.model_config.dtype != torch.bfloat16
+            or self.num_spec + 1 > LEGACY_GDN_MAX_VERIFY_TOKENS
+        ):
+            return None
+
+        adaptive = spec.enable_adaptive_verification
+        if adaptive and not adaptive_verification_enabled(self.vllm_config):
+            return None
+        backend = select_gdn_recurrent_backend(self.num_spec, adaptive)
+        if backend == "fla" or not enable_custom_op():
+            return None
+
+        required_ops = (
+            ("npu_dcut_causal_conv1d", "npu_dcut_recurrent_gated_delta_rule")
+            if backend == "dcut"
+            else ("npu_recurrent_gated_delta_rule",)
+        )
+        return backend if all(hasattr(torch.ops._C_ascend, op) for op in required_ops) else None
 
     def _init_reorder_batch_threshold(
         self,
@@ -617,13 +647,28 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
                 use_upstream_recurrent = (
                     fallback_min_query_len is not None and self.num_spec + 1 >= fallback_min_query_len
                 )
+        use_upstream_conv = bool(
+            self._USE_COMMON_KERNEL_METADATA
+            and self.speculative_config
+            and getattr(self.speculative_config, "enable_adaptive_verification", False)
+        )
+        recurrent_backend = getattr(self, "_dspark_recurrent_backend", None)
+        if (
+            self._USE_COMMON_KERNEL_METADATA
+            and getattr(self.speculative_config, "method", None) == "dspark"
+            and not use_upstream_conv
+            and attn_metadata.num_spec_decode_tokens < attn_metadata.num_spec_decodes * (self.num_spec + 1)
+        ):
+            # Packed recurrence cannot read the previous accepted state
+            # when it lies past the current query (including zero drafts).
+            recurrent_backend = None
+            use_upstream_recurrent = use_upstream_conv = True
+        elif recurrent_backend is not None:
+            use_upstream_recurrent = False
         attn_metadata.spec_decode_metadata = GDNSpecDecodeMetadata(
             use_upstream_recurrent=use_upstream_recurrent,
-            use_upstream_conv=bool(
-                self._USE_COMMON_KERNEL_METADATA
-                and self.speculative_config
-                and getattr(self.speculative_config, "enable_adaptive_verification", False)
-            ),
+            use_upstream_conv=use_upstream_conv,
+            recurrent_backend=recurrent_backend,
             spec_causal_conv1d=GDNSpecCausalConv1dMetadata(
                 query_start_loc=attn_metadata.spec_query_start_loc,
                 cache_indices=(attn_metadata.spec_state_indices_tensor if cache_indices is None else cache_indices)[
@@ -641,7 +686,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
                         actual_seq_lengths_buffer,
                     )
                 )
-                if self._USE_COMMON_KERNEL_METADATA and not use_upstream_recurrent
+                if self._USE_COMMON_KERNEL_METADATA and not use_upstream_recurrent and recurrent_backend != "dcut"
                 else None
             ),
         )

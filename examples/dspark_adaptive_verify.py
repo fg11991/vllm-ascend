@@ -18,9 +18,6 @@ from pathlib import Path
 
 import regex as re
 
-UPSTREAM_ENV = "VLLM_ASCEND_DSPARK_EAGER_UPSTREAM_AV"
-LANE_ENVS = (UPSTREAM_ENV,)
-
 _BASE_PROMPTS = (
     "Explain why the sky is blue.",
     "Calculate 13 times 17, showing the steps.",
@@ -48,9 +45,7 @@ LOG_TAG = "[DSPARK-EAGER-AV"
 # budget: the banner just says the manager was built.
 DATA_LINE_MARK = " steps | "
 LOG_INTERVAL_ENV = "VLLM_ASCEND_DSPARK_EAGER_AV_LOG_INTERVAL"
-AV_GRAPH_ENV = "VLLM_ASCEND_DSPARK_AV_GRAPH"
 PROFILE_CONTEXT_ENV = "VLLM_ADAPTIVE_VERIFICATION_PROFILE_CONTEXT_LEN"
-FIXED_AXIS_ENV = "VLLM_ASCEND_DSPARK_GDN_FIXED_AXIS"
 # Long enough for a 27B load plus generation on a cold page cache.
 CHILD_TIMEOUT_S = 1800
 
@@ -71,22 +66,13 @@ def run_engine(args: argparse.Namespace) -> int:
             "model": args.draft,
             "num_speculative_tokens": args.num_speculative_tokens,
             "enforce_eager": not args.graph,
-            # Off for the baseline. With it on and no lane selected the upstream
-            # factory refuses to start at all: GDN is an SSM backend, so it opts
-            # out of the device/CPU query-length mismatch adaptive verification
-            # relies on. The baseline is therefore fixed-K without a manager,
-            # which is exactly the behaviour these lanes have to preserve.
             "enable_adaptive_verification": args.adaptive,
         }
 
     llm = LLM(
         model=args.model,
         enforce_eager=not args.graph,
-        # Match the deployment and the throughput benchmark. Left unset, vLLM
-        # resolves a mode with attention splitting ops, adaptive verification
-        # then forces FULL_AND_PIECEWISE on top, and the run captures a whole
-        # piecewise family the ragged mode has no use for -- so the gate would
-        # be measuring an engine nobody deploys.
+        # Match the throughput benchmark's graph mode.
         **({"compilation_config": {"cudagraph_mode": args.cudagraph_mode}} if args.graph else {}),
         dtype="bfloat16",
         max_model_len=args.max_model_len,
@@ -135,15 +121,10 @@ def child_env(lane: str, max_model_len: int) -> dict[str, str]:
     env.setdefault(LOG_INTERVAL_ENV, "5")
     # Start from a clean slate so an exported lane variable cannot leak into the
     # baseline run and quietly turn this into a comparison of a lane with itself.
-    for key in LANE_ENVS:
-        env.pop(key, None)
-    env.pop(AV_GRAPH_ENV, None)
-    env.pop(FIXED_AXIS_ENV, None)
     env.pop("VLLM_ASCEND_DSPARK_AV_ADAPT", None)
     if lane not in ("baseline", "baseline2", "upstream"):
         raise ValueError(f"unknown lane {lane!r}")
     # Both baseline and AV use graphs. AV selection is exclusively config-driven.
-    env[AV_GRAPH_ENV] = "ragged"
     return env
 
 
@@ -510,7 +491,7 @@ def main() -> int:
         default="FULL_DECODE_ONLY",
         help=(
             "Applied to the graph lanes, matching the deployed serve configuration. Leaving it to "
-            "vLLM captures a piecewise family as well, which the ragged mode does not use."
+            "Choose FULL_AND_PIECEWISE to include piecewise capture when available."
         ),
     )
     parser.add_argument("--graph", action="store_true", help=argparse.SUPPRESS)

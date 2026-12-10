@@ -355,3 +355,7 @@ def test_attention_keeps_actual_queries_and_padded_dummy_inputs(
     assert kwargs["max_query_len"] == 2
     assert kwargs["query_start_loc_cpu"].tolist() == [0, 2]
     assert kwargs["seq_lens_np"].tolist() == [2]
+
+
+def test_saturated_fia_batch_has_space_for_one_synthetic_request(buffers):
+    assert buffers.seq_lens.numel() == buffers.seq_lens_np.size == buffers.query_start_loc.numel() - 1

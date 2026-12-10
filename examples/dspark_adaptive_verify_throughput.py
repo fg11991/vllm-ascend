@@ -423,13 +423,7 @@ def child_env(max_model_len: int) -> dict[str, str]:
     # every few steps is itself overhead. Long enough to still see a few.
     env.setdefault("VLLM_ASCEND_DSPARK_EAGER_AV_LOG_INTERVAL", "200")
     # Measure the default config-driven full-graph path without overrides.
-    for key in (
-        "VLLM_ASCEND_DSPARK_EAGER_UPSTREAM_AV",
-        "VLLM_ASCEND_DSPARK_AV_GRAPH",
-        "VLLM_ASCEND_DSPARK_GDN_FIXED_AXIS",
-        "VLLM_ASCEND_DSPARK_AV_ADAPT",
-    ):
-        env.pop(key, None)
+    env.pop("VLLM_ASCEND_DSPARK_AV_ADAPT", None)
     return env
 
 
@@ -892,8 +886,7 @@ def main() -> int:
         name: os.environ.get(name)
         for name in (
             "VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK",
-            "VLLM_ASCEND_DSPARK_AV_GRAPH",
-            "VLLM_ASCEND_DSPARK_AV_KEEP_PIECEWISE",
+            "VLLM_ASCEND_FA4_TARGET_ATTN",
             "VLLM_ASCEND_DSPARK_AV_TP_BROADCAST",
             "VLLM_ASCEND_DSPARK_AV_ADAPT",
         )

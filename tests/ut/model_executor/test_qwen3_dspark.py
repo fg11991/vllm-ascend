@@ -198,3 +198,44 @@ def test_quarot_draft_rebuild_preserves_vocab_layout(tmp_path, monkeypatch, mode
     else:
         for replica in logits:
             torch.testing.assert_close(replica, reference)
+
+
+@pytest.mark.parametrize("with_own_head", [False, True])
+def test_loads_reduced_checkpoint_through_upstream_loader(with_own_head):
+    model_cls = qwen3_dspark.AscendQwen3DSparkForCausalLM
+    model = model_cls.__new__(model_cls)
+    nn.Module.__init__(model)
+    model.config = SimpleNamespace(vocab_size=10, draft_vocab_size=4)
+    model.target_vocab_size = 10
+    model.draft_id_to_target_id = nn.Parameter(torch.zeros(4, dtype=torch.long), requires_grad=False)
+    model.model = nn.Module()
+    model.model.fc = nn.Linear(3, 3, bias=False)
+    model.model.embed_tokens = nn.Embedding(10, 3)
+    model.model.confidence_head = None
+    model.lm_head = nn.Linear(3, 4, bias=False)
+    original_head = model.lm_head.weight.detach().clone()
+    offsets = torch.tensor([1, 2, 4, 6])
+    with patch.object(model.model, "_build_fused_kv_buffers", create=True) as build_buffers:
+        weights = [("d2t", offsets), ("fc.weight", torch.ones(3, 3))]
+        if with_own_head:
+            weights.append(("lm_head.weight", torch.full((4, 3), 7.0)))
+        model.load_weights(iter(weights))
+        build_buffers.assert_not_called()
+        model.process_weights_after_loading()
+    torch.testing.assert_close(model.draft_id_to_target_id, offsets)
+    torch.testing.assert_close(model.model.fc.weight, torch.ones(3, 3))
+    torch.testing.assert_close(model.lm_head.weight, torch.full((4, 3), 7.0) if with_own_head else original_head)
+    assert model.has_own_lm_head
+    assert model.has_draft_id_mapping
+    assert model.has_own_lm_head_weights == with_own_head
+    build_buffers.assert_called_once()
+
+
+def test_expanded_draft_input_vocab_requires_its_own_embeddings():
+    model_cls = qwen3_dspark.AscendQwen3DSparkForCausalLM
+    model = model_cls.__new__(model_cls)
+    nn.Module.__init__(model)
+    model.config = SimpleNamespace(vocab_size=12)
+    model.target_vocab_size = 10
+    with pytest.raises(ValueError, match="expanded input vocabularies"):
+        list(model._note_checkpoint_contents([("d2t", torch.zeros(4, dtype=torch.long))]))

@@ -2724,6 +2724,48 @@ def test_long_fixed_drafts_use_strided_recurrent_route(monkeypatch, builder_cls,
     assert (metadata.spec_decode_metadata.actual_seq_lengths is None) is expected_fused
 
 
+@pytest.mark.parametrize("query_lengths", [(9, 9), (1, 9), (1, 1)])
+def test_fixed_dspark_uses_legacy_only_for_full_width_queries(query_lengths):
+    builder = _make_builder(device=torch.device("cpu"), num_heads=32, num_speculative_tokens=8)
+    builder.speculative_config.method = "dspark"
+    builder._dspark_recurrent_backend = "legacy"
+    common = create_common_attn_metadata(BatchSpec([64, 64], list(query_lengths)), 16, torch.device("cpu"))
+    common.block_table_tensor = torch.arange(1, 23, dtype=torch.int32).view(2, 11)
+    metadata = builder.build(
+        0,
+        common,
+        torch.tensor([9, 9], dtype=torch.int32),
+        torch.tensor(query_lengths, dtype=torch.int32) - 1,
+        num_actual_reqs=2,
+    )
+    spec = metadata.spec_decode_metadata
+    full_width = query_lengths == (9, 9)
+    assert spec.recurrent_backend == ("legacy" if full_width else None)
+    assert spec.use_upstream_recurrent is not full_width
+    assert spec.use_upstream_conv is not full_width
+    assert spec.spec_causal_conv1d.num_accepted_tokens.tolist() == [9, 9]
+    torch.testing.assert_close(metadata.spec_state_indices_tensor, common.block_table_tensor[:, :9])
+
+
+@pytest.mark.parametrize("adaptive", [False, True])
+@pytest.mark.parametrize("available", [False, True])
+def test_dspark_selects_custom_ops_only_when_registered(monkeypatch, adaptive, available):
+    builder = _make_builder(
+        device=torch.device("cpu"), num_heads=32, num_speculative_tokens=8, enable_adaptive_verification=adaptive
+    )
+    builder.speculative_config.method = "dspark"
+    builder.vllm_config.model_config.dtype = torch.bfloat16
+    monkeypatch.setattr(ascend_gdn_attn_builder, "enable_custom_op", lambda: True)
+    monkeypatch.setattr(ascend_gdn_attn_builder, "adaptive_verification_enabled", lambda config: adaptive)
+    ops = SimpleNamespace(npu_dcut_causal_conv1d=Mock())
+    if available:
+        ops.npu_dcut_recurrent_gated_delta_rule = Mock()
+        ops.npu_recurrent_gated_delta_rule = Mock()
+    monkeypatch.setattr(torch.ops, "_C_ascend", ops)
+    expected = ("dcut" if adaptive else "legacy") if available else None
+    assert builder._select_dspark_recurrent_backend(SimpleNamespace(type="npu")) == expected
+
+
 @pytest.mark.parametrize("builder_cls", [AscendGDNAttentionMetadataBuilder, AscendGDNHostMetadataBuilder])
 @pytest.mark.parametrize("device_type", [AscendDeviceType.A2, AscendDeviceType.A3, AscendDeviceType.A5])
 @pytest.mark.parametrize("query_len", [1, 9])

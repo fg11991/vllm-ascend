@@ -32,6 +32,7 @@ from vllm.platforms import Platform, PlatformEnum
 # todo: please remove it when solve cuda hard code in vllm
 os.environ["VLLM_DISABLE_SHARED_EXPERTS_STREAM"] = "1"
 
+from vllm_ascend import envs as envs_ascend
 from vllm_ascend.ascend_config import (
     KVPPConfig,
     StairConfig,
@@ -411,7 +412,9 @@ class NPUPlatform(Platform):
 
     @classmethod
     def get_attn_backend_cls(cls, selected_backend, attn_selector_config, num_heads: int | None = None):
-        backend = cls._select_attn_backend_cls(attn_selector_config)
+        backend = _select_dspark_attention_backend(selected_backend, attn_selector_config)
+        if backend is None:
+            backend = cls._select_attn_backend_cls(attn_selector_config)
         # Upstream rejects a dtype the selected backend cannot store from
         # get_valid_backends, which get_attn_backend_cls calls
         # (vllm/platforms/rocm.py:594). Ascend selects its backend with a lookup
@@ -832,6 +835,8 @@ class NPUPlatform(Platform):
             enable_shared_expert_dp=ascend_config.enable_shared_expert_dp,
         )
 
+        _configure_fa4_target_attention(vllm_config, ascend_config)
+
         # 8.Setup worker class, custom ops and scheduler (ascend_config -> vllm_config).
         _setup_worker_and_scheduler(vllm_config, ascend_config)
 
@@ -1033,6 +1038,133 @@ def _normalize_sleep_backend(model_config) -> None:
         )
 
 
+def _select_dspark_attention_backend(selected_backend, selector) -> str | None:
+    draft_mode = envs_ascend.VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK
+    target_fa4 = envs_ascend.VLLM_ASCEND_FA4_TARGET_ATTN
+    if not (draft_mode or target_fa4) or (
+        selector.use_mla or selector.use_sparse or selector.use_pcp or getattr(selector, "use_compress", False)
+    ):
+        return None
+
+    from vllm.v1.attention.backends.registry import AttentionBackendEnum
+
+    from vllm_ascend.attention.fa4_v1 import fa4_selected, fa4_target_compatible
+    from vllm_ascend.attention.fia_sink_v1 import fia_sink_selected
+
+    profile = get_current_hardware_profile()
+    if profile.attention_backend_family is AttentionBackendFamily.COMPATIBILITY:
+        return None
+    if draft_mode == 1 and fia_sink_selected(selector):
+        return "vllm_ascend.attention.fia_sink_v1.AscendFIASinkBackend"
+    if not profile.supports(HardwareCapability.FA4_CAUSAL_DEVICE_LENGTHS) or not fa4_target_compatible(selector):
+        return None
+
+    # The per-kind override participates in vLLM's backend selector cache key.
+    target_lane = target_fa4 and selected_backend is AttentionBackendEnum.CUSTOM
+    if selector.use_non_causal and (fa4_selected(selector) or target_lane):
+        return "vllm_ascend.attention.fa4_v1.AscendFA4Backend"
+    if not selector.use_non_causal and target_lane:
+        return "vllm_ascend.attention.fa4_v1.AscendFA4TargetBackend"
+    return None
+
+
+def _configure_fa4_target_attention(vllm_config: VllmConfig, ascend_config: AscendConfig) -> None:
+    if not envs_ascend.VLLM_ASCEND_FA4_TARGET_ATTN:
+        return
+
+    from vllm.v1.attention.backends.registry import AttentionBackendEnum
+    from vllm.v1.kv_cache_interface import KVCacheSpecKind
+
+    model = vllm_config.model_config
+    spec = vllm_config.speculative_config
+    parallel = vllm_config.parallel_config
+    supported_dtypes = (torch.float16, torch.bfloat16)
+    supported_cache_dtypes = ("auto", "float16", "bfloat16")
+    if (
+        not get_current_hardware_profile().supports(HardwareCapability.FA4_CAUSAL_DEVICE_LENGTHS)
+        or model.architecture
+        not in {
+            "Qwen3_5ForCausalLM",
+            "Qwen3_5ForConditionalGeneration",
+            "Qwen3_5MoeForCausalLM",
+            "Qwen3_5MoeForConditionalGeneration",
+        }
+        or model.get_head_size() != 256
+        or model.dtype not in supported_dtypes
+        or spec is None
+        or not spec.use_dspark()
+        or spec.draft_model_config is None
+        or spec.draft_model_config.get_head_size() not in (128, 256)
+        or spec.draft_model_config.dtype not in supported_dtypes
+        or (spec.kv_cache_dtype is not None and spec.kv_cache_dtype not in supported_cache_dtypes)
+        or parallel.pipeline_parallel_size != 1
+        or parallel.prefill_context_parallel_size != 1
+        or parallel.decode_context_parallel_size != 1
+        or vllm_config.kv_transfer_config is not None
+        or vllm_config.cache_config.cache_dtype not in supported_cache_dtypes
+        or ascend_config.sparse_kv_offload_config.enabled
+        or ascend_config.kvpp_config.size != 1
+        or getattr(envs_vllm, "VLLM_KV_CACHE_LAYOUT", None) in ("LBHNC", "HND")
+    ):
+        return
+
+    if spec.enable_adaptive_verification:
+        from vllm_ascend.worker.v2.spec_decode.dspark.av_config import adaptive_verification_enabled
+
+        compilation = vllm_config.compilation_config
+        if (
+            model.is_moe
+            or parallel.data_parallel_size != 1
+            or vllm_config.cache_config.mamba_cache_mode != "align"
+            or not compilation.cudagraph_mode.has_full_cudagraphs()
+            or model.enforce_eager
+            or ascend_config.xlite_graph_config.enabled
+            or ascend_config.finegrained_tp_config.lmhead_tensor_parallel_size > 0
+            or not adaptive_verification_enabled(vllm_config)
+        ):
+            logger.info_once(
+                "Skipping FA4 target attention with DSpark adaptive verification. It requires a dense Qwen hybrid "
+                "with Mamba cache align, DP=1, LM head TP disabled, and variable-length decode graphs "
+                "without eager execution or Xlite."
+            )
+            return
+
+        max_num_seqs = vllm_config.scheduler_config.max_num_seqs
+        max_decode_tokens = max_num_seqs * vllm_config.uniform_decode_query_len
+        # The graph manager only captures ragged decode buckets within the decode token limit.
+        if not any(max_num_seqs <= size <= max_decode_tokens for size in compilation.cudagraph_capture_sizes or ()):
+            logger.info_once(
+                "Skipping FA4 target attention with DSpark adaptive verification. "
+                "A decode graph capture size between %d and %d tokens is required.",
+                max_num_seqs,
+                max_decode_tokens,
+            )
+            return
+
+        # The per-kind override below also reaches the draft, where it takes precedence over the global backend.
+        if spec.attention_backend not in (None, AttentionBackendEnum.CUSTOM):
+            logger.info_once(
+                "Skipping FA4 target attention with DSpark adaptive verification because the draft requests %s. "
+                "Use the default draft backend or CUSTOM for Ascend FA4/FIA Sink selection.",
+                spec.attention_backend,
+            )
+            return
+        if not getattr(spec.draft_model_config.hf_config, "enable_confidence_head", False):
+            logger.info_once(
+                "Skipping FA4 target attention with DSpark adaptive verification because the draft checkpoint "
+                "configuration does not enable a confidence head."
+            )
+            return
+
+    # Carry the opt-in through vLLM's memoized selector. DSpark copies this
+    # per-kind configuration into its draft config, with use_non_causal set.
+    backends = vllm_config.attention_config.backend_per_kind
+    vllm_config.attention_config.backend_per_kind = {
+        **backends,
+        KVCacheSpecKind.FULL_ATTENTION.value: AttentionBackendEnum.CUSTOM,
+    }
+
+
 def _fix_incompatible_config(vllm_config: VllmConfig) -> None:
     """
     Check and correct parameters in VllmConfig that are incompatible with Ascend NPU.
@@ -1101,15 +1233,25 @@ def _fix_incompatible_config(vllm_config: VllmConfig) -> None:
             vllm_config.scheduler_config.max_num_partial_prefills = 1
 
     # ==================== 6. Speculative Config ====================
-    if vllm_config.speculative_config:
-        # Ascend automatically inherits main model quantization
-        if getattr(vllm_config.speculative_config, "quantization", None) is not None:
+    speculative_config = vllm_config.speculative_config
+    if getattr(speculative_config, "quantization", None) is not None:
+        draft_config = speculative_config.draft_model_config
+        # Standalone Qwen3 DSpark drafts on Model Runner V2 load their own
+        # ModelSlim metadata independently of the target.
+        uses_standalone_dspark_quant = (
+            speculative_config.quantization == ASCEND_QUANTIZATION_METHOD
+            and speculative_config.method == "dspark"
+            and draft_config is not None
+            and draft_config.hf_config.model_type == "qwen3"
+            and draft_config.model != model_config.model
+        )
+        if not uses_standalone_dspark_quant:
             logger.warning(
                 "Speculative quantization is set but Ascend automatically uses "
                 "the main model's quantization method. "
                 "parameter=quantization, action: resetting to None. "
             )
-            vllm_config.speculative_config.quantization = None
+            speculative_config.quantization = None
 
     # ==================== 7. KV Transfer Config ====================
     if vllm_config.kv_transfer_config:
