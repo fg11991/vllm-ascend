@@ -810,6 +810,22 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
             _GDN_GRAPH_DUMMY_ACCEPTED_TOKEN_COUNT,
         )
 
+    def _can_materialize_spec_decode(self, metadata: GDNAttentionMetadata) -> bool:
+        device = self.spec_state_indices_tensor.device
+        return (
+            self._USE_COMMON_KERNEL_METADATA
+            and device.type == "npu"
+            and all(
+                value is not None and value.dtype == torch.int32 and value.device == device
+                for value in (
+                    metadata.spec_state_indices_tensor,
+                    metadata.spec_query_start_loc,
+                    metadata.num_accepted_tokens,
+                    metadata.spec_token_indx,
+                )
+            )
+        )
+
     def _materialize_cached_spec_decode(self, metadata: GDNAttentionMetadata, graph_request_count: int) -> None:
         """Refresh graph-owned pure decode buffers in one NPU launch."""
         from vllm_ascend.ops.triton.mamba.cached_decode import materialize_cached_gdn_decode
@@ -838,19 +854,12 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         metadata.spec_sequence_masks = self.spec_sequence_masks[:graph_request_count]
         metadata.spec_token_indx = self.spec_token_indx[:token_count]
         metadata.non_spec_token_indx = self.non_spec_token_indx[:0]
-        if metadata.spec_decode_metadata is None:
-            metadata.spec_decode_metadata = GDNSpecDecodeMetadata(
-                spec_causal_conv1d=GDNSpecCausalConv1dMetadata(
-                    query_start_loc=metadata.spec_query_start_loc,
-                    cache_indices=metadata.spec_state_indices_tensor,
-                    num_accepted_tokens=metadata.num_accepted_tokens,
-                ),
-                actual_seq_lengths=self.spec_actual_seq_lengths[: graph_request_count + 1],
-            )
+        spec = getattr(metadata, "spec_decode_metadata", None)
+        if spec is None:
+            self._attach_spec_decode_metadata(metadata, self.spec_actual_seq_lengths)
         else:
             # Keep the descriptor's adaptive policy fields and the
             # actual_seq_lengths=None contract; only the refreshed buffers move.
-            spec = metadata.spec_decode_metadata
             metadata.spec_decode_metadata = replace(
                 spec,
                 spec_causal_conv1d=replace(
@@ -981,19 +990,7 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
                 )
             )
             metadata.spec_state_indices_tensor = block_table[:, : self.num_spec + 1]
-            if (
-                self._USE_COMMON_KERNEL_METADATA
-                and metadata.spec_state_indices_tensor.device.type == "npu"
-                and all(
-                    value.dtype == torch.int32
-                    for value in (
-                        metadata.spec_state_indices_tensor,
-                        metadata.spec_query_start_loc,
-                        metadata.num_accepted_tokens,
-                        metadata.spec_token_indx,
-                    )
-                )
-            ):
+            if self._can_materialize_spec_decode(metadata):
                 self._materialize_cached_spec_decode(metadata, common_attn_metadata.num_reqs)
             else:
                 self._pad_spec_decode_metadata(metadata, common_attn_metadata.num_reqs)
@@ -1307,14 +1304,29 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
             num_accepted_tokens=num_accepted_tokens,
             checkpoint=checkpoint,
         )
-        if (
+        pad_spec_decode = (
             self.use_full_cuda_graph
             and num_spec_decodes > 0
             and num_prefills == 0
             and num_decodes == 0
-            and num_spec_decodes > 0
             and self._can_pad_spec_decode(graph_request_count, num_spec_decode_tokens)
-        ):
+        )
+        spec_token_indx = attn_metadata.spec_token_indx
+        materialize_spec_decode = (
+            pad_spec_decode
+            and runtime_batch
+            and layout_key is not None
+            and num_spec_decodes == num_actual_reqs
+            and spec_token_indx is not None
+            and spec_token_indx.numel() <= self.spec_token_indx.numel()
+            and self._can_materialize_spec_decode(attn_metadata)
+        )
+        if materialize_spec_decode:
+            # The generic builder already resolved each live row's physical
+            # state indices for the current cache mode. Fuse the graph writes
+            # without requiring a previous layout or another block lookup.
+            self._materialize_cached_spec_decode(attn_metadata, graph_request_count)
+        elif pad_spec_decode:
             self._pad_spec_decode_metadata(attn_metadata, graph_request_count)
         elif (
             self.use_full_cuda_graph
@@ -1328,7 +1340,8 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         self._attach_non_spec_prefill_metadata(
             attn_metadata, non_spec_chunked_prefill_metadata, non_spec_conv1d_cache_indices
         )
-        self._attach_spec_decode_metadata(attn_metadata)
+        if not materialize_spec_decode:
+            self._attach_spec_decode_metadata(attn_metadata)
         self._attach_non_spec_decode_metadata(attn_metadata, non_spec_conv1d_cache_indices)
         # NPU gathers must use device indices, avoiding host-mask transfers on
         # every cache group. These request-level results remain shared on update.

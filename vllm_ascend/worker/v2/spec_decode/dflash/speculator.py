@@ -32,17 +32,20 @@ from vllm_ascend.worker.v2.spec_decode.pcp_utils import prepare_replicated_draft
 
 
 @contextmanager
-def draft_metadata_request_count(speculator: Any, num_reqs: int) -> Iterator[None]:
+def draft_metadata_request_count(speculator: Any, num_reqs: int, *, is_real_proposal: bool = False) -> Iterator[None]:
     """Share the live request count and FIA lengths across builds within one proposal."""
     previous_count = getattr(speculator, "_draft_metadata_num_reqs", None)
     previous_lengths = getattr(speculator, "_proposal_host_lengths", None)
+    previous_real_proposal = getattr(speculator, "_is_real_draft_proposal", False)
     speculator._draft_metadata_num_reqs = num_reqs
     speculator._proposal_host_lengths = {}
+    speculator._is_real_draft_proposal = is_real_proposal
     try:
         yield
     finally:
         speculator._draft_metadata_num_reqs = previous_count
         speculator._proposal_host_lengths = previous_lengths
+        speculator._is_real_draft_proposal = previous_real_proposal
 
 
 def prepare_draft_fia_lengths(

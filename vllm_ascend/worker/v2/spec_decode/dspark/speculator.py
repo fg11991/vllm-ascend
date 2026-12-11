@@ -388,11 +388,15 @@ class AscendDSparkSpeculator(LmheadTPDraftSamplingMixin, DSparkSpeculator):
         if batch_desc.cg_mode == CUDAGraphMode.FULL and getattr(self, "use_a3_mla_sink", False):
             return None
 
+        graph_manager = getattr(self, "query_cudagraph_manager", None)
         if (
             batch_desc.cg_mode == CUDAGraphMode.FULL
             and num_reqs == getattr(self, "_draft_metadata_num_reqs", None)
-            and isinstance(getattr(self, "query_cudagraph_manager", None), DFlashAclGraphManager)
+            and isinstance(graph_manager, DFlashAclGraphManager)
         ):
+            if getattr(self, "_is_real_draft_proposal", False) and graph_manager.can_replay_fa4_inline(batch_desc):
+                # FULL replay uses the captured device metadata and refreshes its block tables.
+                return None
             if self.attn_backends and all(
                 backend is DeepseekV41CacheBackend for backend in self.attn_backends.values()
             ):
@@ -535,7 +539,7 @@ class AscendDSparkSpeculator(LmheadTPDraftSamplingMixin, DSparkSpeculator):
             num_draft_reqs = min(num_draft_reqs, sync_state.num_reqs)
         is_prefilling = torch.from_numpy(self.input_batch.is_prefilling_np)
         with (
-            draft_metadata_request_count(self, num_draft_reqs),
+            draft_metadata_request_count(self, num_draft_reqs, is_real_proposal=not (dummy_run or is_profile)),
             build_attn_metadata_wrapper(),
             build_attn_metadata_factory(
                 self.input_buffers.positions,

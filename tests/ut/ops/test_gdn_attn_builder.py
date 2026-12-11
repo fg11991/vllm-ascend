@@ -906,6 +906,95 @@ def test_decode_layout_reuse_refreshes_offsets_lengths_and_physical_states(build
     assert builder._decode_layout_metadata is not template
 
 
+@pytest.mark.parametrize("mamba_cache_mode", ["none", "align"])
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_cold_spec_decode_materializes_graph_buffers(monkeypatch, mamba_cache_mode, adaptive):
+    device = torch.device("cpu")
+    builder_kwargs = dict(
+        device=device,
+        num_heads=32,
+        num_speculative_tokens=3,
+        num_speculative_blocks=3,
+        mamba_cache_mode=mamba_cache_mode,
+        cudagraph_mode=CUDAGraphMode.FULL_DECODE_ONLY,
+        enable_adaptive_verification=adaptive,
+    )
+    builder = _make_builder(**builder_kwargs)
+    reference = _make_builder(**builder_kwargs)
+    if adaptive:
+        builder._dspark_recurrent_backend = reference._dspark_recurrent_backend = "dcut"
+
+    def materialize_on_cpu(
+        states,
+        query,
+        accepted,
+        tokens,
+        state_out,
+        query_out,
+        accepted_out,
+        token_out,
+        mask_out,
+        lengths_out,
+        live,
+        graph,
+    ):
+        # Emulate the device wrapper while exercising the real builder path.
+        assert states.data_ptr() != state_out.data_ptr()
+        assert query.data_ptr() != query_out.data_ptr()
+        assert accepted.data_ptr() != accepted_out.data_ptr()
+        assert tokens.data_ptr() != token_out.data_ptr()
+        state_out[:live].copy_(states[:live])
+        state_out[live:graph].fill_(NULL_BLOCK_ID)
+        query_out[: live + 1].copy_(query[: live + 1])
+        query_out[live + 1 : graph + 1].copy_(query[live : live + 1])
+        accepted_out[:live].copy_(accepted[:live])
+        accepted_out[live:graph].fill_(1)
+        token_out[: tokens.numel()].copy_(tokens)
+        mask_out[:live].fill_(True)
+        mask_out[live:graph].fill_(False)
+        lengths_out[:1].copy_(query_out[:1])
+        lengths_out[1 : graph + 1].copy_(torch.diff(query_out[: graph + 1]))
+
+    fused = Mock(side_effect=materialize_on_cpu)
+    monkeypatch.setattr(cached_decode_module, "materialize_cached_gdn_decode", fused)
+    monkeypatch.setattr(builder, "_can_materialize_spec_decode", lambda metadata: True)
+    monkeypatch.setattr(builder, "_pad_spec_decode_metadata", Mock(side_effect=AssertionError("Expected fused writes")))
+    accepted = torch.tensor([4, 2, 1], dtype=torch.int32)
+    drafts = torch.tensor([0, 3, -1], dtype=torch.int32)
+    for step, host_lens in enumerate(([2, 1, 0], [1, 3, 0])):
+        common = create_common_attn_metadata(BatchSpec([64, 64, 0], host_lens), 16, device)
+        common.is_prefilling.zero_()
+        common.block_table_tensor = torch.arange(48, dtype=torch.int32).view(3, 16) + 1 + step * 100
+        if adaptive:
+            # Uneven allocation relocates the device split relative to the host
+            # plan. Previous accepted counts can exceed the current row width.
+            total = sum(host_lens)
+            common.query_start_loc = torch.tensor([0, host_lens[1], total, total], dtype=torch.int32)
+
+        previous_template = builder._decode_layout_metadata
+        actual = builder.build(0, common, accepted, drafts, num_actual_reqs=2)
+        expected = reference.build(0, common, accepted, drafts, num_actual_reqs=2)
+        _assert_reused_gdn_metadata_matches(actual, expected)
+        assert builder._decode_layout_metadata is not previous_template
+        assert actual.spec_query_start_loc.data_ptr() == builder.spec_query_start_loc.data_ptr()
+        assert actual.spec_state_indices_tensor.data_ptr() == builder.spec_state_indices_tensor.data_ptr()
+        assert actual.num_accepted_tokens.data_ptr() == builder.num_accepted_tokens.data_ptr()
+        assert actual.spec_state_indices_tensor[2].tolist() == [NULL_BLOCK_ID] * (builder.num_spec + 1)
+        assert actual.spec_sequence_masks.tolist() == [True, True, False]
+        assert actual.num_accepted_tokens.tolist() == [4, 2, 1]
+
+        spec = actual.spec_decode_metadata
+        assert spec.spec_causal_conv1d.query_start_loc is actual.spec_query_start_loc
+        assert spec.spec_causal_conv1d.cache_indices.data_ptr() == actual.spec_state_indices_tensor.data_ptr()
+        assert spec.spec_causal_conv1d.num_accepted_tokens.data_ptr() == actual.num_accepted_tokens.data_ptr()
+        if adaptive:
+            assert spec.recurrent_backend == "dcut" and spec.actual_seq_lengths is None
+        else:
+            assert spec.actual_seq_lengths.data_ptr() == builder.spec_actual_seq_lengths.data_ptr()
+
+    assert fused.call_count == 2
+
+
 def test_host_layout_cache_hit_keeps_conv_buffers_bound():
     """A cache hit must keep the host builder's convolution contract.
 

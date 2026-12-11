@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 from vllm.config.compilation import CUDAGraphMode
-from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
+from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor, ModelCudaGraphManager
 from vllm.v1.worker.gpu.spec_decode.dflash.cudagraph import DFlashCudaGraphManager
 from vllm.v1.worker.gpu.spec_decode.dspark.speculator import DSparkSpeculator
 
@@ -18,10 +18,12 @@ import vllm_ascend.worker.v2.spec_decode.dflash.speculator as dflash_module
 import vllm_ascend.worker.v2.spec_decode.dspark.speculator as speculator_module
 from vllm_ascend.attention.attention_v1 import AscendAttentionBackend
 from vllm_ascend.attention.dsa_v41 import DeepseekV41CacheBackend
+from vllm_ascend.attention.fa4_v1 import AscendFA4Backend
 from vllm_ascend.attention.fa_v1 import AscendFlashAttentionBackend
 from vllm_ascend.attention.mla_v1 import AscendMLABackend
 from vllm_ascend.compilation.updatable_graph import UpdatableGraph
 from vllm_ascend.models.deepseek_v41.dspark import DeepseekV41DSparkSWACache
+from vllm_ascend.worker.v2.aclgraph_utils import ModelAclGraphManager
 from vllm_ascend.worker.v2.spec_decode.dflash.aclgraph import DFlashAclGraphManager
 from vllm_ascend.worker.v2.spec_decode.dspark.speculator import AscendDSparkSpeculator
 
@@ -45,6 +47,47 @@ def test_flash_attn_graph_replay_uses_device_metadata_without_host_updates(monke
     assert manager.run_fullgraph(desc) is replay.return_value
     replay.assert_called_once_with(desc)
     manager.speculator.build_draft_attn_metadatas.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("mode", "proposal_num_reqs", "is_real_proposal", "graph_state", "backend", "skip_build"),
+    [
+        (CUDAGraphMode.FULL, 2, True, "empty", AscendFA4Backend, True),
+        (CUDAGraphMode.FULL, 2, True, "missing", AscendFA4Backend, False),
+        (CUDAGraphMode.FULL, 2, True, "tasks", AscendFA4Backend, False),
+        (CUDAGraphMode.FULL, 2, False, "empty", AscendFA4Backend, False),
+        (CUDAGraphMode.FULL, None, True, "empty", AscendFA4Backend, False),
+        (CUDAGraphMode.FULL, 1, True, "empty", AscendFA4Backend, False),
+        (CUDAGraphMode.PIECEWISE, 2, True, "empty", AscendFA4Backend, False),
+        (CUDAGraphMode.NONE, 2, True, "empty", AscendFA4Backend, False),
+        (CUDAGraphMode.FULL, 2, True, "empty", AscendAttentionBackend, False),
+    ],
+)
+def test_dspark_skips_first_metadata_build_only_for_real_inline_fa4_proposals(
+    monkeypatch, mode, proposal_num_reqs, is_real_proposal, graph_state, backend, skip_build
+):
+    desc = BatchExecutionDescriptor(cg_mode=mode, num_tokens=14, num_reqs=2)
+    parent_build = MagicMock(return_value={"draft.0": object()})
+    monkeypatch.setattr(DSparkSpeculator, "_build_uniform_attn_metadata", parent_build)
+    manager = DFlashAclGraphManager.__new__(DFlashAclGraphManager)
+    manager.graphs = (
+        {}
+        if graph_state == "missing"
+        else {desc: MagicMock(spec=UpdatableGraph, tasks=[object()] if graph_state == "tasks" else [])}
+    )
+    speculator = _speculator(query_cudagraph_manager=manager, attn_backends={"draft.0": backend})
+    manager.speculator = speculator
+    context = (
+        dflash_module.draft_metadata_request_count(speculator, proposal_num_reqs, is_real_proposal=is_real_proposal)
+        if proposal_num_reqs is not None
+        else nullcontext()
+    )
+    with context:
+        result = speculator._build_uniform_attn_metadata(desc, 2, 7, torch.tensor([8, 9]), step=7)
+
+    assert result is (None if skip_build else parent_build.return_value)
+    assert parent_build.call_count == int(not skip_build)
+    assert not getattr(speculator, "_is_real_draft_proposal", False)
 
 
 def _speculator(**attributes):
@@ -344,16 +387,34 @@ def test_dflash_graph_params_use_actual_captured_token_sizes(monkeypatch, needs_
         set_params.assert_not_called()
 
 
-def test_dflash_updatable_replay_resolves_current_metadata_before_replay(monkeypatch):
+def test_target_graph_without_tasks_replays_without_updates(monkeypatch):
+    desc = BatchExecutionDescriptor(cg_mode=CUDAGraphMode.FULL, num_tokens=16, num_reqs=2)
+    graph = MagicMock(spec=UpdatableGraph, tasks=[])
+    manager = ModelAclGraphManager.__new__(ModelAclGraphManager)
+    manager.graphs = {desc: graph}
+    manager.update_stream = MagicMock()
+    replay = MagicMock(return_value=object())
+    monkeypatch.setattr(ModelCudaGraphManager, "run_fullgraph", replay)
+
+    assert manager._updatable_graph_replay(desc, {}) is replay.return_value
+    replay.assert_called_once_with(desc)
+    graph.resolve_tasks.assert_not_called()
+    graph.update.assert_not_called()
+    manager.update_stream.wait_stream.assert_not_called()
+
+
+@pytest.mark.parametrize("has_tasks", [False, True])
+def test_dflash_updatable_replay_resolves_current_metadata_before_replay(monkeypatch, has_tasks):
     events = []
     metadata, tasks, result, stream = object(), object(), object(), object()
     desc = BatchExecutionDescriptor(cg_mode=CUDAGraphMode.FULL, num_tokens=14, num_reqs=2)
-    graph = MagicMock(spec=UpdatableGraph)
+    graph = MagicMock(spec=UpdatableGraph, tasks=[object()] if has_tasks else [])
     manager = DFlashAclGraphManager.__new__(DFlashAclGraphManager)
     manager.speculator = SimpleNamespace(
-        attn_backends={"draft.0": _BackendA},
+        attn_backends={"draft.0": AscendFA4Backend},
         input_batch=SimpleNamespace(seq_lens_cpu_upper_bound=torch.tensor([8])),
         build_draft_attn_metadatas=MagicMock(return_value=[metadata]),
+        _map_kernel_block_tables=MagicMock(side_effect=lambda: events.append(("map", None))),
     )
     manager.graphs = {desc: graph}
     manager.update_stream = SimpleNamespace(wait_stream=lambda current: events.append(("wait", current)))
@@ -375,7 +436,15 @@ def test_dflash_updatable_replay_resolves_current_metadata_before_replay(monkeyp
     graph.resolve_tasks.side_effect = resolve_tasks
     graph.update.side_effect = lambda update_stream, resolved: events.append(("update", resolved))
     assert manager.run_fullgraph(desc) is result
+    if not has_tasks:
+        assert events == [("map", None), ("replay", desc)]
+        manager.speculator.build_draft_attn_metadatas.assert_not_called()
+        graph.resolve_tasks.assert_not_called()
+        graph.update.assert_not_called()
+        return
+
     assert events == [("resolve", metadata), ("wait", stream), ("replay", desc), ("update", tasks)]
+    manager.speculator._map_kernel_block_tables.assert_not_called()
     context_source.assert_called_once_with(metadata)
     graph.update.assert_called_once_with(manager.update_stream, tasks)
     manager.speculator.build_draft_attn_metadatas.assert_called_once_with(

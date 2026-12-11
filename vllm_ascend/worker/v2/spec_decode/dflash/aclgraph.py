@@ -15,6 +15,7 @@ from vllm.v1.worker.gpu.spec_decode.dflash.cudagraph import DFlashCudaGraphManag
 from vllm.v1.worker.utils import AttentionGroup
 
 from vllm_ascend.ascend_forward_context import _EXTRA_CTX
+from vllm_ascend.attention.fa4_v1 import AscendFA4Backend
 from vllm_ascend.attention.fa_v1 import AscendFlashAttentionBackend
 from vllm_ascend.compilation.acl_graph import (
     set_draft_graph_params,
@@ -97,19 +98,37 @@ class DFlashAclGraphManager(AscendGraphManagerMixin, DFlashCudaGraphManager):
                 **prepare_kwargs,
             )
 
+    def can_replay_fa4_inline(self, desc: BatchExecutionDescriptor) -> bool:
+        backends = self.speculator.attn_backends.values()
+        if (
+            desc.cg_mode != CUDAGraphMode.FULL
+            or not backends
+            or any(backend is not AscendFA4Backend for backend in backends)
+        ):
+            return False
+        graph = self.graphs.get(desc)
+        return isinstance(graph, UpdatableGraph) and not graph.tasks
+
     def run_fullgraph(self, desc: BatchExecutionDescriptor) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:
         """Override run_fullgraph to update full graph params in run_fullgraph."""
         num_tokens = desc.num_tokens
-        attn_backend = list(self.speculator.attn_backends.values())[0]
-        if all(backend is AscendFlashAttentionBackend for backend in self.speculator.attn_backends.values()):
+        attn_backends = tuple(self.speculator.attn_backends.values())
+        attn_backend = attn_backends[0]
+        if all(backend is AscendFlashAttentionBackend for backend in attn_backends):
             # Length preparation and FlashAttn tiling run inside the graph,
             # reading the draft's persistent device buffers on every replay.
+            return super().run_fullgraph(desc)
+        uses_updatable_graph = use_updatable_graph(attn_backend)
+        if uses_updatable_graph and self.can_replay_fa4_inline(desc):
+            # FA4 reads device lengths inside the captured graph. Keep the
+            # persistent kernel block-table refresh from the metadata build.
+            self.speculator._map_kernel_block_tables()
             return super().run_fullgraph(desc)
         draft_attn_metadatas = self.speculator.build_draft_attn_metadatas(
             desc.num_reqs,
             self.speculator.input_batch.seq_lens_cpu_upper_bound,
         )
-        if use_updatable_graph(attn_backend):
+        if uses_updatable_graph:
             return self._updatable_graph_replay(desc, draft_attn_metadatas)
         else:
             # This will be removed once the refactoring is fully complete.
@@ -149,6 +168,8 @@ class DFlashAclGraphManager(AscendGraphManagerMixin, DFlashCudaGraphManager):
     def _updatable_graph_replay(self, desc, draft_attn_metadatas):
         graph = self.graphs[desc]
         assert isinstance(graph, UpdatableGraph)
+        if not graph.tasks:
+            return super().run_fullgraph(desc)
         resolved_tasks = graph.resolve_tasks(ContextSource(draft_attn_metadatas[0]))
         self.update_stream.wait_stream(torch.npu.current_stream())
         ret = super().run_fullgraph(desc)
