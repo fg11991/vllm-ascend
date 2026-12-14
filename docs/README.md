@@ -2,6 +2,8 @@
 
 Live doc: <https://docs.vllm.ai/projects/ascend>
 
+[中文 Wiki · DSpark 从 0.30 迁移到 0.34、TPOT 优化与 FA4 越界修复](2026-12-14_DSpark迁移与TPOT优化.md)
+
 ## Build the docs
 
 The documentation uses [MkDocs](https://www.mkdocs.org/) with the
