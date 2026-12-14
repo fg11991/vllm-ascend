@@ -1,0 +1,13 @@
+diff --git a/csrc/ascend910/flash_attn_npu_4/fa_split.h b/csrc/ascend910/flash_attn_npu_4/fa_split.h
+--- a/csrc/ascend910/flash_attn_npu_4/fa_split.h
++++ b/csrc/ascend910/flash_attn_npu_4/fa_split.h
+@@ -258,3 +258,9 @@
+         advanceCounters();
++        // The last partial KV tile can exhaust the final batch here. Publish
++        // the active core count before the next core reads seqlens[batch_size].
++        if (nowBIdx == ctx.batch_size) {
++            finishBatch(coreIdx);
++            break;
++        }
+     }
+ }
