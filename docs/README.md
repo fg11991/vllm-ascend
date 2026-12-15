@@ -2,6 +2,8 @@
 
 Live doc: <https://docs.vllm.ai/projects/ascend>
 
+[DSpark 034 TPOT 优化交接 · 迁入清单与执行路径](../adaptation_docs/2026-12-15_DSpark034TPOT迁移与优化交接.md) · [离线 HTML（下载后打开）](../adaptation_docs/2026-12-15_DSpark034TPOT迁移与优化交接.html)
+
 [中文 Wiki · DSpark 从 0.30 迁移到 0.34、TPOT 优化与 FA4 越界修复](2026-12-14_DSpark迁移与TPOT优化.md)
 
 ## Build the docs

@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DSpark 034 TPOT 迁移与优化交接 · 2026-12-15</title>
+<style>
+:root{--ink:#142f4a;--body:#294561;--muted:#516881;--blue:#3154b6;--teal:#007365;--rule:#d5e0ea;--paper:#f3f7fb;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}
+html{scroll-padding-top:22px}
+body{margin:0;background:var(--paper);font:16px/1.78 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--body);overflow-wrap:anywhere}
+a{color:var(--blue);text-decoration:underline;text-decoration-color:#b4c3ee;text-underline-offset:3px}
+a:hover{color:var(--teal);text-decoration-color:currentColor}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+main{max-width:1390px;margin:auto;display:grid;grid-template-columns:212px minmax(0,1fr);gap:32px;padding:0 4vw 70px}
+aside{align-self:start;position:sticky;top:0;padding-top:48px}
+.brand{font:700 19px var(--mono);color:var(--ink);display:flex;align-items:center;gap:9px;letter-spacing:-1px;text-decoration:none}
+aside small{display:block;color:var(--muted);font:12px var(--mono);margin-top:14px}
+nav{margin:36px 0 26px;border-left:2px solid var(--rule)}
+nav a{display:block;font-size:14px;color:var(--muted);text-decoration:none;padding:8px 0 8px 15px;border-left:2px solid transparent;margin-left:-2px}
+nav [aria-current]{border-color:var(--teal);color:var(--teal);font-weight:700}
+#print{background:none;border:1px solid var(--rule);padding:5px 13px;border-radius:7px;font-size:13px}
+#print:hover{border-color:var(--teal)}
+article{background:white;border:1px solid var(--rule);margin-top:26px;padding:clamp(24px,4vw,64px);border-radius:20px;min-width:0}
+.eyebrow{color:var(--teal);font:600 13px/1.5 var(--mono);letter-spacing:.03em}
+h1,h2,h3,strong{color:var(--ink)}
+h1,h2,h3{line-height:1.3;text-wrap:balance}
+h1{font-size:clamp(32px,3.2vw,48px);letter-spacing:-.04em;margin:15px 0 22px;font-family:"Avenir Next","PingFang SC","Microsoft YaHei",sans-serif}
+h1 span{color:var(--teal)}
+h2{font-size:26px;margin:0 0 19px}
+h3{font-size:19px;margin:34px 0 12px}
+p{margin:14px 0}
+p:last-child{margin-bottom:0}
+section{margin-top:42px;border-top:1px solid var(--rule);padding-top:36px}
+code,pre{font-family:var(--mono)}
+code{font-size:.88em;background:var(--paper);color:var(--ink);padding:.13em .28em;border-radius:4px}
+pre{white-space:pre-wrap;background:var(--paper);padding:16px 20px;border-left:3px solid var(--teal);font-size:15px}
+pre code{padding:0}
+ul,ol{padding-left:1.5em}
+li{margin:14px 0}
+li::marker{color:var(--teal);font-weight:bold}
+.matrix{margin:20px 0;border:1px solid var(--rule);border-radius:10px;overflow:hidden}
+table{width:100%;border-collapse:collapse;font-size:14.5px;line-height:1.68;font-variant-numeric:tabular-nums}
+th,td{padding:13px 14px;text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--ink);background:var(--paper)}
+td{border-top:1px solid var(--rule)}
+td:first-child{font-weight:600;color:var(--ink)}
+td code{font-weight:400}
+tr:hover td{background:#f8fbff}
+table:not(:has(th:nth-child(4))){table-layout:fixed}
+th:first-child{width:17%}
+#versions th:nth-child(2),#next th:nth-child(3){width:34%}
+#port th:nth-child(2){width:22%}
+#port td:nth-child(2){color:var(--teal);font-weight:600}
+#adapt th:nth-child(1){width:11%}
+#adapt th:nth-child(2),#runtime th:first-child{width:30%}
+#runtime th:nth-child(2){width:10%}
+#perf .matrix:last-of-type td:last-child{color:var(--teal);font-weight:bold}
+#perf table:has(th:nth-child(4)) :is(th,td){padding:11px 8px}
+.filter{display:flex;gap:12px;align-items:center;font-size:14px}
+input{flex:1;min-width:0;border:1px solid var(--rule);padding:7px 12px;border-radius:8px}
+output{font:13px var(--mono);color:var(--teal)}
+.track{background:var(--paper);padding:20px 24px 22px;border-radius:12px;margin:24px 0;display:grid;grid-template-columns:repeat(4,1fr);gap:0}
+.track div{display:flex;flex-direction:column;color:var(--teal);font-weight:650;font-size:14px}
+.track div:nth-child(2){color:var(--blue)}
+.track b{height:22px;position:relative;display:block}
+.track b:before{content:"";position:absolute;top:10px;left:0;right:0;height:2px;background:currentColor}
+.track b:after{content:"";position:absolute;top:5px;left:0;width:8px;height:8px;background:white;border:2px solid currentColor;border-radius:50%}
+.track div:nth-child(2) b:before{background:linear-gradient(90deg,var(--blue),var(--teal))}
+.track div:last-child b:before{display:none}
+.track div:last-child b:after{background:var(--teal)}
+.track small{color:var(--muted);font:13px var(--mono)}
+figure{background:var(--paper);padding:20px 24px;margin:22px 0;border-radius:10px;font-size:14px}
+#tabs{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 18px}
+#tabs button{border:1px solid var(--rule);background:white;border-radius:6px;font:12px var(--mono);padding:8px}
+#tabs button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+#plot div{display:grid;grid-template-columns:5em 1fr 4em;gap:8px;align-items:center;margin:7px 0}
+#plot i{background:var(--blue);height:13px;border-radius:0 3px 3px 0}
+#plot div:first-child i{background:var(--muted)}
+#plot div:last-child i{background:var(--teal)}
+#plot b{text-align:right;font:600 14px var(--mono)}
+footer{margin-top:36px;font:12px/1.8 var(--mono);color:var(--muted)}
+@media(max-width:1100px){
+main{display:block;padding:0 3vw 36px}
+aside{position:relative;padding-top:22px}
+aside small{display:none}
+nav{border:none;margin:14px 0 0;display:flex;flex-wrap:wrap;gap:6px 18px}
+nav a{border:none;margin:0;padding:0;font-size:13px}
+#print{position:absolute;top:18px;right:0}
+article{margin-top:18px}
+}
+@media screen and (max-width:720px){
+body{font-size:15px}
+article{padding:24px 16px;border-radius:12px}
+h1{font-size:30px}
+h1 span{display:block}
+h2{font-size:22px}
+.matrix{border:0;border-radius:0}
+table,tbody,tr,td{display:block}
+thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+tr{border-top:1px solid var(--rule);padding:10px 0}
+tr[hidden]{display:none}
+td,#perf table:has(th:nth-child(4)) td{padding:5px 0;border:0;text-align:left!important}
+td:before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);font-weight:400}
+#perf table:has(th:nth-child(4)) td{display:flex;justify-content:space-between;align-items:center}
+#perf table:has(th:nth-child(4)) td:first-child{background:var(--paper);padding:6px}
+.track{grid-template-columns:1fr 1fr;row-gap:16px;padding:14px}
+.track div:nth-child(2) b:before{right:10%}
+.filter label{display:none}
+figure{padding:14px}
+section{padding-top:24px;margin-top:28px}
+}
+@page{size:A4;margin:15mm}
+@media print{
+body{font-size:10pt;background:white;color:#142f4a}
+main,article{display:block;margin:0;padding:0;border:0}
+aside,figure,.filter{display:none}
+tr[hidden]{display:table-row}
+.matrix{overflow:visible;border:0}
+table{font-size:9pt}
+th,td{padding:6px}
+tr,li,pre,.track{break-inside:avoid}
+h2,h3{break-after:avoid}
+h1{font-size:24pt}
+h2{font-size:16pt}
+section{margin-top:20px;padding-top:18px}
+}
+</style>
+<noscript><style>.filter,figure,#print{display:none}</style></noscript>
+</head>
+<body id="top">
+<main>
+<aside>
+<a class="brand" href="#top"><svg aria-hidden="true" viewBox="0 0 32 32" width="29" height="29" stroke="currentColor" fill="none" stroke-width="2.5"><path d="M7 8v16M25 8c0 12-18 4-18 16"/><circle cx="7" cy="5" r="3"/><circle cx="7" cy="27" r="3"/><circle cx="25" cy="5" r="3" stroke="#007365"/></svg>vLLM-Ascend</a>
+<small>2026.12.15 / 3ba839111</small>
+<nav aria-label="文章目录">
+<a href="#versions">版本与比较范围</a>
+<a href="#port">030 迁入清单</a>
+<a href="#excluded">没有迁入的内容</a>
+<a href="#adapt">034 额外适配</a>
+<a href="#runtime">如何判断实际执行路径</a>
+<a href="#perf">TPOT 新增的三项优化</a>
+<a href="#next">优化接手顺序</a>
+</nav>
+<button id="print" type="button" onclick="window.print()">打印 / 保存 PDF</button>
+</aside>
+<article>
+<header>
+<div class="eyebrow">codex/034-dspark-tpot · 2026-12-15</div>
+<h1>DSpark 034 TPOT <span>迁移与优化交接</span></h1>
+<p><strong>社区 034 已有 DSpark 的 Model Runner V2（MRV2）执行流程。</strong> 这条分支把 030 的草稿权重加载、可选注意力后端、变长状态算子和自适应验证接到它上面。移植完成后，单独优化了图回放、Markov 采样和 Gated DeltaNet（GDN）元数据。最后补入 FA4 的复现和重建工具，运行环境仍需单独启用修复版算子。</p>
+<p><strong>接手固定 K7 的 TPOT 优化，先看图回放和全词表采样。</strong> 现有主测关闭了自适应验证（AV），每个请求最多验证 7 个草稿加 1 个主模型位置。这组数据不经过缩词表展开、AV 裁剪或 D-Cut。若要优化 W8A8 缩词表加 AV，请另建一组基线。</p>
+<div class="track" aria-label="迁移及优化过程">
+<div>030 功能来源<b></b><small>f85d846e3</small></div>
+<div>034 社区起点<b></b><small>f76408ca5</small></div>
+<div>移植验收<b></b><small>034_dspark_dev</small></div>
+<div>TPOT 优化<b></b><small>a6c6cb65e</small></div>
+</div>
+</header>
+<section id="versions"><h2>版本与比较范围</h2>
+<div class="matrix"><table>
+<thead>
+<tr>
+<th>用途</th>
+<th>固定版本</th>
+<th>如何使用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="用途">030 来源</td>
+<td data-label="固定版本"><code>v0.30.0</code> 的 <code>c09d3e20b</code> → <code>sz-v0.30.0.post1</code> 的 <code>f85d846e3</code></td>
+<td data-label="如何使用">只核算这个区间的 17 个提交。下面按功能逐个列出</td>
+</tr>
+<tr>
+<td data-label="用途">社区 034 起点</td>
+<td data-label="固定版本"><a href="https://github.com/vllm-project/vllm-ascend/tree/f76408ca5744871adfe43a15a31a458d973b45fd" target="_blank" rel="noopener noreferrer">v0.34.0rc1 · f76408ca5</a></td>
+<td data-label="如何使用">vLLM-Ascend 的共同祖先，配套 vLLM 核心为 0.34.0。用它看分支引入了什么</td>
+</tr>
+<tr>
+<td data-label="用途">移植完成</td>
+<td data-label="固定版本"><a href="https://github.com/fg11991/vllm-ascend/commit/2e610dbe57992d282d6852acd34f39ead8d2e1e3" target="_blank" rel="noopener noreferrer">034_dspark_dev</a></td>
+<td data-label="如何使用">12 个提交完成移植和验收。性能对照从这里开始</td>
+</tr>
+<tr>
+<td data-label="用途">TPOT 代码</td>
+<td data-label="固定版本"><a href="https://github.com/fg11991/vllm-ascend/commit/a6c6cb65eacd26fe2813ae168ad0148dc1fa9016" target="_blank" rel="noopener noreferrer">a6c6cb65e</a></td>
+<td data-label="如何使用">只改 6 个运行时 Python 文件，三项优化在同一提交</td>
+</tr>
+<tr>
+<td data-label="用途">本文快照</td>
+<td data-label="固定版本"><a href="https://github.com/fg11991/vllm-ascend/tree/3ba839111b463e012317be45ecb88f1da8284aab" target="_blank" rel="noopener noreferrer">codex/034-dspark-tpot · 3ba839111</a></td>
+<td data-label="如何使用">TPOT 提交之后只增加或更新 FA4 工具和文档。相对 RC1，<code>vllm_ascend/</code> 新增 8 个、修改 18 个 Python 文件</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>社区维护分支还在演进。</strong> 截至 12 月 15 日核对的 <a href="https://github.com/vllm-project/vllm-ascend/tree/da5be721cdea03a90156a9ec47a48c03c600e841" target="_blank" rel="noopener noreferrer">releases/v0.34.0 · da5be721c</a>，共同祖先之后社区侧独有 155 个提交，TPOT 侧独有 16 个。双方都改动了 11 个相同路径的运行时 Python 文件。这些是合并时要复核的文件，不代表有 11 处冲突。</p>
+<p>如果要同步社区更新，先对照 <a href="https://github.com/vllm-project/vllm-ascend/pull/24736" target="_blank" rel="noopener noreferrer">短 query 的 GDN 状态保存</a>、<a href="https://github.com/vllm-project/vllm-ascend/pull/25506" target="_blank" rel="noopener noreferrer">按缓存组执行写时复制</a>和 <a href="https://github.com/vllm-project/vllm-ascend/pull/24770" target="_blank" rel="noopener noreferrer">空闲 DP 的草稿回放请求数</a>。这些后续提交没有合入本文快照，分别与本分支的短行回退、缓存组隔离、真实提案请求数有关。</p>
+</section>
+<section id="port"><h2>030 迁入清单</h2>
+<p>030 增量涉及 143 个文件。首批 <code>51aa3c722</code> 导入 102 个新增文件。逐文件对比最终快照，<strong>80 个原路径内容不变，15 个原路径有修改，2 个换路径，5 个移除</strong>。这项统计包含测试和文档，另外 41 个原有文件的改动按 034 接口重新整合。</p>
+<div class="filter"><label for="find">检索清单</label><input type="search" id="find" placeholder="模块、提交号或关键词"><output for="find" aria-live="polite">10 / 10</output></div>
+<div class="matrix"><table>
+<thead>
+<tr>
+<th>030 提交</th>
+<th>处理</th>
+<th>进入 034 的行为与代码入口</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="030 提交"><code>53096ef38</code></td>
+<td data-label="处理">迁入 · D-Cut</td>
+<td data-label="进入 034 的行为与代码入口"><a href="https://github.com/fg11991/vllm-ascend/tree/3ba839111b463e012317be45ecb88f1da8284aab/csrc/moe/dcut_causal_conv1d" target="_blank" rel="noopener noreferrer">变长卷积</a>和<a href="https://github.com/fg11991/vllm-ascend/tree/3ba839111b463e012317be45ecb88f1da8284aab/csrc/attention/dcut_recurrent_gated_delta_rule" target="_blank" rel="noopener noreferrer">变长 GDN</a>按设备端 query 边界及状态行真实跨度更新，适配 AV 每轮不同的验证长度</td>
+</tr>
+<tr>
+<td data-label="030 提交"><code>4541d25a8</code> <code>571658251</code> <code>d051c93c0</code></td>
+<td data-label="处理">迁入 · 旧版 GDN</td>
+<td data-label="进入 034 的行为与代码入口"><a href="https://github.com/fg11991/vllm-ascend/tree/3ba839111b463e012317be45ecb88f1da8284aab/csrc/attention/recurrent_gated_delta_rule" target="_blank" rel="noopener noreferrer">保留 17 个原始源文件</a>，构建时生成<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/csrc/scripts/prepare_legacy_gdn.py" target="_blank" rel="noopener noreferrer">独立命名的副本</a>。<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/ops/gdn_recurrent.py" target="_blank" rel="noopener noreferrer">后端选择</a>按配置的最大验证宽度分派，支持带跨度的状态表</td>
+</tr>
+<tr>
+<td data-label="030 提交"><code>9fdf208bd</code> <code>4b4cc456f</code></td>
+<td data-label="处理">迁入 · 并行草稿</td>
+<td data-label="进入 034 的行为与代码入口">增加非因果 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/attention/fia_sink_v1.py" target="_blank" rel="noopener noreferrer">FIA Sink</a> 和 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/attention/fa4_v1.py" target="_blank" rel="noopener noreferrer">FA4</a>。适配 scheduler metadata 的 Q/KV 头数和设备长度。FA4 按物理页跨度换算页号，写入仍走原缓存视图</td>
+</tr>
+<tr>
+<td data-label="030 提交"><code>1a955d4d1</code> <code>3ded48e5b31a768a05a70089400eef08a3212ee8</code></td>
+<td data-label="处理">重接 · 主模型 FA4</td>
+<td data-label="进入 034 的行为与代码入口"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/platform.py" target="_blank" rel="noopener noreferrer">平台</a>为符合条件的目标层选择因果 FA4，允许与 AV 组合。<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/model_runner.py" target="_blank" rel="noopener noreferrer">Runner</a>逐组确认长度消费者，满足条件才省去 CPU 长度快照</td>
+</tr>
+<tr>
+<td data-label="030 提交"><code>c8dfad77f</code></td>
+<td data-label="处理">重接 · AV</td>
+<td data-label="进入 034 的行为与代码入口"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/spec_decode/dspark/adaptive_verification.py" target="_blank" rel="noopener noreferrer">包装 034 的 manager</a>，把非有限置信度替换为 1，按需跨 TP 广播。<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/spec_decode/dspark/av_log.py" target="_blank" rel="noopener noreferrer">异步日志</a>记录裁剪、图模式和置信度变化。预算计算和设备端分配沿用上游</td>
+</tr>
+<tr>
+<td data-label="030 提交"><code>5effb93ab</code> <code>48dfcc989</code></td>
+<td data-label="处理">换路径 · 缩词表</td>
+<td data-label="进入 034 的行为与代码入口"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/spec_decode/vocab_mapping.py" target="_blank" rel="noopener noreferrer">加载阶段</a>校验目标 ID 为 <code>i + d2t[i]</code>、在界内且严格递增。保留自带 LM head，缺失时从未量化的目标 head 选行。<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/ops/triton/spec_decode/expand_draft_logits.py" target="_blank" rel="noopener noreferrer">采样前按块展开</a>，仅搜索每块可能命中的区间</td>
+</tr>
+<tr>
+<td data-label="030 提交"><code>170e9a699</code></td>
+<td data-label="处理">重接 · W8A8</td>
+<td data-label="进入 034 的行为与代码入口"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/patch/worker/patch_qwen3_dflash.py" target="_blank" rel="noopener noreferrer">独立 Qwen3 草稿</a>将 ModelSlim 层号平移到目标层之后，映射 fc 和 Markov head。各层均为动态 W8A8 时合并上下文 K/V 投影，混合量化走原有路径</td>
+</tr>
+<tr>
+<td data-label="030 提交"><code>b42f863ac</code> <code>5a9324eac</code> <code>eb99ed02e</code></td>
+<td data-label="处理">复用 · GDN 元数据</td>
+<td data-label="进入 034 的行为与代码入口">沿用 034 的 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/ops/triton/mamba/aligned_indices.py" target="_blank" rel="noopener noreferrer">aligned_indices</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/ops/triton/mamba/gdn_prepare.py" target="_blank" rel="noopener noreferrer">gdn_prepare</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/ops/triton/mamba/graph_state.py" target="_blank" rel="noopener noreferrer">graph_state</a> 和 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/ops/triton/mamba/cached_decode.py" target="_blank" rel="noopener noreferrer">cached_decode</a>。补充 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/ops/triton/mamba/state_index.py" target="_blank" rel="noopener noreferrer">scatter 的可选 valid_rows</a>，当前 GDN 调用点未传该参数</td>
+</tr>
+<tr>
+<td data-label="030 提交"><code>f85d846e3</code></td>
+<td data-label="处理">复用 · 采样</td>
+<td data-label="进入 034 的行为与代码入口"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/sample/apply_top_k_top_p.py" target="_blank" rel="noopener noreferrer">034 原生 top-k/top-p</a>已调用 <code>torch_npu.npu_top_k_top_p</code>。没有重复移入。后文的 Markov bias 融合改的是另一个采样环节</td>
+</tr>
+<tr>
+<td data-label="030 提交"><code>c5c4cd8d4</code></td>
+<td data-label="处理">移除 · 普通 FIA</td>
+<td data-label="进入 034 的行为与代码入口">CANN 9.2.1 和 9.3 的原生 FIA 在带跨度的 KV 上可直接回放。逻辑 KV 从 64 MiB 增至 1 GiB 时捕获峰值增量保持 212.3 MiB，移除 9.1 的虚拟页规避。FA4 自己的页号换算仍保留</td>
+</tr>
+</tbody>
+</table></div>
+</section>
+<section id="excluded"><h2>没有迁入的内容</h2>
+<ul>
+<li><strong>五个导入后移除的文件</strong>包括 <code>attention/fia_cache.py</code> 和对应的 <code>test_fia_cache.py</code>、<code>ops/triton/mamba/gdn_state_indices.py</code> 和 <code>benchmarks/gdn_state_indices.py</code>、重复的 <code>tests/ut/worker/v2/test_apply_top_k_top_p.py</code>。普通 FIA 仍有<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tests/e2e/pull_request/one_card/test_fia_strided_cache.py" target="_blank" rel="noopener noreferrer">带跨度缓存回放测试</a>。</li>
+<li><strong>旧入口和补丁</strong>包括 MRV1 的 <code>llm_base_proposer.py</code>、<code>patch_use_v2_model_runner.py</code> 及旧 AV 工厂替换逻辑。只接 MRV2。原 <code>spec_decode/vocab_mapping.py</code> 迁至 <code>worker/v2/spec_decode/</code>，原 <code>ops/triton/v2/spec_decode/expand_draft_logits.py</code> 去掉目录中的 <code>v2/</code>。</li>
+<li><strong>旧实验开关</strong>包括 <code>VLLM_ASCEND_DSPARK_</code> 下的 <code>AV_GRAPH</code>、<code>AV_KEEP_PIECEWISE</code>、<code>EAGER_UPSTREAM_AV</code>、<code>GDN_FIXED_AXIS</code>。图模式由 034 的 <code>--compilation-config</code> 控制。</li>
+<li><strong>030 其他实验分支</strong>的上下文窗口（<code>6b90c0a2b</code>）、OPD 七槽提案追踪（<code>f0cbe27be</code>）、分阶段验证（<code>2175f433b</code>）和请求级 <code>expected_verify_tokens</code>、<code>reasoning_verify_tokens</code>（<code>fc594c810</code>、<code>7a8c37493</code>）均不在此次源区间，TPOT 快照也没有这些入口。现有 AV 依据模型置信度分配验证预算。</li>
+<li><strong>其他修复分支</strong>的 categorical 尾块兜底改动（<code>34626c160</code>）未合入。本文快照提供的 split-KV 补丁属于外部 FA4，两者要分开核对。</li>
+</ul>
+</section>
+<section id="adapt"><h2>034 额外适配</h2>
+<p>沿一轮解码排查时，先看权重和提案，再看主模型验证，最后看状态回写。以下路径均相对仓库根目录。</p>
+<div class="matrix"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>034 需要解决的问题</th>
+<th>实现与边界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="阶段">构建</td>
+<td data-label="034 需要解决的问题">三个自定义算子需同时被 ACLNN、Torch 和 Meta 识别</td>
+<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/CMakeLists.txt" target="_blank" rel="noopener noreferrer">CMakeLists.txt</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/csrc/build_aclnn.sh" target="_blank" rel="noopener noreferrer">csrc/build_aclnn.sh</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/csrc/torch_binding.cpp" target="_blank" rel="noopener noreferrer">Torch 注册</a>和 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/csrc/torch_binding_meta.cpp" target="_blank" rel="noopener noreferrer">Meta 注册</a>覆盖 910B、910_93、950，保留 310P 原路径。仅更新 Python 不会生成算子</td>
+</tr>
+<tr>
+<td data-label="阶段">加载</td>
+<td data-label="034 需要解决的问题">全零偏移有可能是合法映射，需要区分缺权重</td>
+<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/models/qwen3_dspark.py" target="_blank" rel="noopener noreferrer">models/qwen3_dspark.py</a>记录 checkpoint 是否含 d2t、head 和 embedding。扩展输入词表必须带 embedding。量化目标 head 不能用来直接派生缩词表 head</td>
+</tr>
+<tr>
+<td data-label="阶段">提案</td>
+<td data-label="034 需要解决的问题">草稿组和主模型的 query 宽度不同</td>
+<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/model_runner.py" target="_blank" rel="noopener noreferrer">worker/v2/model_runner.py</a>跳过独立构建的纯草稿 FA4/FIA Sink 组，保留外层缓存组编号。并行能力改读 <code>speculator_config.parallel_drafting</code>。<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py" target="_blank" rel="noopener noreferrer">DSpark 提案</a>遇到 row mapping、水印、显式 bias 等条件时沿用上游采样</td>
+</tr>
+<tr>
+<td data-label="阶段">录图</td>
+<td data-label="034 需要解决的问题">034 缓存的 CUDA stream 可能偏离真实 NPU 捕获流</td>
+<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/utils.py" target="_blank" rel="noopener noreferrer">worker/v2/utils.py</a>在捕获上下文内绑定 <code>cudagraph_utils.current_stream</code>，退出时恢复。沿用原生变长图和 Triton 分配器</td>
+</tr>
+<tr>
+<td data-label="阶段">预算</td>
+<td data-label="034 需要解决的问题">新版工厂要校验 backend、图能力与 batch sharder</td>
+<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/patch/worker/patch_model_runner.py" target="_blank" rel="noopener noreferrer">patch/worker/patch_model_runner.py</a>先调用上游工厂，再按条件包装返回值。保持上游缓冲及返回结构。AV 裁剪的是送给主模型的候选后缀，草稿仍计算 K 个位置</td>
+</tr>
+<tr>
+<td data-label="阶段">验证</td>
+<td data-label="034 需要解决的问题">满批 FIA 可额外插入一行 padding，纯 FA4 不需要这行</td>
+<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/input_batch.py" target="_blank" rel="noopener noreferrer">worker/v2/input_batch.py</a>给设备与 CPU 长度各留一行。<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/attention/attention_v1.py" target="_blank" rel="noopener noreferrer">attention/attention_v1.py</a>拆出长度选择、mask 和 FIA 输入构造，FA4 可直接使用设备边界</td>
+</tr>
+<tr>
+<td data-label="阶段">状态</td>
+<td data-label="034 需要解决的问题">上轮接受的位置可能大于本轮 query 长度</td>
+<td data-label="实现与边界">沿用 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/model_states/mamba_hybrid.py" target="_blank" rel="noopener noreferrer">mamba_hybrid.py</a>的跨轮状态。<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/attention/gdn_attn_builder.py" target="_blank" rel="noopener noreferrer">GDN builder</a>发现固定 K 批次有短行时改走变长卷积和上游递归路径。<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/attention/gdn.py" target="_blank" rel="noopener noreferrer">gdn.py</a>按描述符调算子</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>回归样例</strong>　上轮接受 4 个位置，本轮 AV 将草稿裁至 0。该请求仍要验证 1 个主模型位置，读取上轮第 4 个已接受位置对应的状态。把上轮偏移截成 1 会读错状态。再把批次从满批缩小，检查失效行没有写入其他请求的 KV 或 GDN 状态。</p>
+</section>
+<section id="runtime"><h2>如何判断实际执行路径</h2>
+<p>FA4 需要 worker 中的 <code>flash_attn_npu_4</code> 提供 <code>get_scheduler_metadata</code> 和 <code>flash_attn_varlen_func</code>。FIA Sink 依赖 <code>omni_custom_ops</code>。先核对 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/envs.py" target="_blank" rel="noopener noreferrer">envs.py</a> 的默认值，再看 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/platform.py" target="_blank" rel="noopener noreferrer">platform.py</a> 的选择结果。下表省略统一前缀 <code>VLLM_ASCEND_</code>。</p>
+<div class="matrix"><table>
+<thead>
+<tr>
+<th>变量</th>
+<th style="text-align: right;">默认</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="变量"><code>ENABLE_DSPARK_FIA_SINK</code></td>
+<td data-label="默认" style="text-align: right;">0</td>
+<td data-label="作用">0 不单独指定草稿后端，1 请求 Omni FIA Sink，2 请求 FA4。目标侧 CUSTOM 选择也可能传给兼容的非因果草稿</td>
+</tr>
+<tr>
+<td data-label="变量"><code>FA4_TARGET_ATTN</code></td>
+<td data-label="默认" style="text-align: right;">0</td>
+<td data-label="作用">1 请求因果 FA4。检查架构、头维度、类型、并行和 KV 布局。未命中时保留平台选择</td>
+</tr>
+<tr>
+<td data-label="变量"><code>FA4_AV_SKIP_CPU_LENGTH_SYNC</code></td>
+<td data-label="默认" style="text-align: right;">0</td>
+<td data-label="作用">AV 默认保留长度快照。设 1 仍须通过 <code>_can_skip_fa4_cpu_length_sync</code>。固定 K 不受此 AV 开关限制</td>
+</tr>
+<tr>
+<td data-label="变量"><code>DSPARK_AV_ADAPT</code></td>
+<td data-label="默认" style="text-align: right;">1</td>
+<td data-label="作用">允许 Ascend 包装上游 manager。实际开启 AV 还需 <code>enable_adaptive_verification=true</code></td>
+</tr>
+<tr>
+<td data-label="变量"><code>DSPARK_AV_TP_BROADCAST</code></td>
+<td data-label="默认" style="text-align: right;">0</td>
+<td data-label="作用">1 从 TP rank 0 广播置信度，排查各 rank 裁剪分歧</td>
+</tr>
+<tr>
+<td data-label="变量"><code>DSPARK_EAGER_AV_LOG_INTERVAL</code></td>
+<td data-label="默认" style="text-align: right;">50</td>
+<td data-label="作用">每隔多少步汇总 AV，0 关闭日志。标签中的 EAGER 不能用来判断是否走图</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>目标 FA4 加 AV</strong>要求支持的稠密 Qwen 混合模型，目标头维 256，草稿 128 或 256，FP16/BF16，DP=1、Mamba align、LM head TP ≤ 1。需有 confidence head、可用的 FULL decode 档位，关闭强制 eager 和 Xlite。034 的 LM head TP 默认 1 表示未切分。</li>
+<li><strong>长度快照</strong>仅在目标组全是 FA4/GDN、草稿组全是非因果 FA4/FIA Sink 等条件下才可跳过。并行计数同步、KV 传输、稀疏卸载等也会限制这条路径。核对主模型和草稿各层实际后端，再检查 trace 中的拷贝。</li>
+<li><strong>GDN 分派</strong>先看 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/spec_decode/dspark/av_config.py" target="_blank" rel="noopener noreferrer">AV 条件</a>和 <code>_select_dspark_recurrent_backend</code>。自定义路径要求 NPU、BF16、通用元数据、自定义算子已启用且注册齐全。AV 适配覆盖 K=1–15、PP=PCP=DCP=1、无 LoRA/DBO，满足条件选 D-Cut。固定验证按最大 K+1 分派，≤8 时分派函数返回 fla，builder 沿用 034 原生路径，9–16 可选 legacy。超过 16 或条件不符时 builder 不指定自定义后端。</li>
+</ul>
+</section>
+<section id="perf"><h2>TPOT 新增的三项优化</h2>
+<p>从移植验收提交到 <code>a6c6cb65e</code>，没有换验证算法或重写 GDN 算子。以下三项分别减少主机调度、词表读写和图缓冲更新的开销。</p>
+<div class="matrix"><table>
+<thead>
+<tr>
+<th>热点</th>
+<th>做了什么</th>
+<th>下一步看什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="热点">图回放</td>
+<td data-label="做了什么"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/aclgraph_utils.py" target="_blank" rel="noopener noreferrer">主图</a>与<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/spec_decode/dflash/aclgraph.py" target="_blank" rel="noopener noreferrer">草稿图</a>无更新任务时跳过更新流。<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/spec_decode/dflash/speculator.py" target="_blank" rel="noopener noreferrer">DFlash</a>传递真实提案标志，<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py" target="_blank" rel="noopener noreferrer">DSpark</a>对已捕获、全 FA4、无更新任务的 FULL 图复用设备元数据，仍刷新一次 block table</td>
+<td data-label="下一步看什么">短输入 24 步中回放保持 48 次，事件记录 360 → 312，跨流等待 168 → 120。输出 D2H 次数未变。分开统计混合 prefill、未捕获图、非空任务和纯 decode</td>
+</tr>
+<tr>
+<td data-label="热点">Markov bias</td>
+<td data-label="做了什么"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/ops/triton/sample/categorical_sample.py" target="_blank" rel="noopener noreferrer">categorical_sample.py</a>在两段采样 kernel 加载 logits 时加 bias，保留 FP32 加法、原类型舍入和 cache 语义。广播、特殊布局、缓存别名先单独计算加法结果再采样</td>
+<td data-label="下一步看什么">短输入 24 步少 504 次 Cast、168 次 Add。检查 <code>_can_inline_bias</code> 命中率、两段 kernel 耗时以及 token 与 cache 逐值一致性</td>
+</tr>
+<tr>
+<td data-label="热点">GDN 元数据</td>
+<td data-label="做了什么"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/vllm_ascend/attention/gdn_attn_builder.py" target="_blank" rel="noopener noreferrer">gdn_attn_builder.py</a>把已有的 <code>_materialize_cached_spec_decode</code> 从布局命中扩展到符合条件的首建和未命中，复用已解析的状态索引，一次刷新边界、计数和 padding</td>
+<td data-label="下一步看什么">混合批次、录图、类型或容量不符走通用路径。两个观测窗口各仅多一次融合调用，先统计布局未命中频率再决定是否继续改</td>
+</tr>
+</tbody>
+</table></div>
+<h3>历史性能对照</h3>
+<p>TPOT 衡量首个 token 之后平均每输出一个 token 的耗时。解码每步耗时和每步实际产出的 token 数都会影响结果。下表按改动依次叠加，保留中间阶段的回退。</p>
+<p>910B3 TP4，CANN 9.3，FA4 0.6.0，Qwen3.8-27B + FullVocab step60000。固定 K7，AV 关闭，异步调度，<code>FULL_DECODE_ONLY</code>，批次预算 4096，probabilistic，temperature 0.8，top_p 0.95。输入 ID 和种子固定，每请求输出 128 token。下表为三轮无 profiler 的 P50 中位数，单位 ms/token。C 表示并发请求数。</p>
+<figure><figcaption><strong>P50 TPOT</strong> · ms/token，越低越好</figcaption>
+<div id="tabs" role="group" aria-label="输入长度与并发"></div><div id="plot" aria-live="polite"></div></figure><div class="matrix"><table>
+<thead>
+<tr>
+<th>输入 / 并发</th>
+<th style="text-align: right;">移植完成</th>
+<th style="text-align: right;">加图回放</th>
+<th style="text-align: right;">再加采样</th>
+<th style="text-align: right;">再加 GDN</th>
+<th style="text-align: right;">累计降幅</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="输入 / 并发">256 / C1</td>
+<td data-label="移植完成" style="text-align: right;">9.124</td>
+<td data-label="加图回放" style="text-align: right;">9.038</td>
+<td data-label="再加采样" style="text-align: right;">9.298</td>
+<td data-label="再加 GDN" style="text-align: right;">9.097</td>
+<td data-label="累计降幅" style="text-align: right;">0.30%</td>
+</tr>
+<tr>
+<td data-label="输入 / 并发">256 / C8</td>
+<td data-label="移植完成" style="text-align: right;">29.161</td>
+<td data-label="加图回放" style="text-align: right;">27.457</td>
+<td data-label="再加采样" style="text-align: right;">22.816</td>
+<td data-label="再加 GDN" style="text-align: right;">21.858</td>
+<td data-label="累计降幅" style="text-align: right;">25.04%</td>
+</tr>
+<tr>
+<td data-label="输入 / 并发">256 / C16</td>
+<td data-label="移植完成" style="text-align: right;">36.891</td>
+<td data-label="加图回放" style="text-align: right;">34.260</td>
+<td data-label="再加采样" style="text-align: right;">33.785</td>
+<td data-label="再加 GDN" style="text-align: right;">33.362</td>
+<td data-label="累计降幅" style="text-align: right;">9.57%</td>
+</tr>
+<tr>
+<td data-label="输入 / 并发">2048 / C8</td>
+<td data-label="移植完成" style="text-align: right;">42.910</td>
+<td data-label="加图回放" style="text-align: right;">42.378</td>
+<td data-label="再加采样" style="text-align: right;">37.409</td>
+<td data-label="再加 GDN" style="text-align: right;">36.097</td>
+<td data-label="累计降幅" style="text-align: right;">15.88%</td>
+</tr>
+<tr>
+<td data-label="输入 / 并发">2048 / C16</td>
+<td data-label="移植完成" style="text-align: right;">54.414</td>
+<td data-label="加图回放" style="text-align: right;">48.827</td>
+<td data-label="再加采样" style="text-align: right;">55.990</td>
+<td data-label="再加 GDN" style="text-align: right;">50.318</td>
+<td data-label="累计降幅" style="text-align: right;">7.53%</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>15.88% 是相对已移植版本的组合收益。</strong> 未做社区原版与本分支的同负载测速。C1 几乎持平，2048 / C16 加采样后还曾回退。阶段之间的接受轨迹和批形会变，不能把相邻列差值全部归给某个 kernel。另测分段图，2048 / C8 降至 30.448，2048 / C16 却升到 67.045，不能只用 C8 决定默认图模式。</p>
+</section>
+<section id="next"><h2>优化接手顺序</h2>
+<ol>
+<li><strong>先固定 FA4 二进制。</strong> 本仓库只有<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tools/fa4/final-kv-tile.patch" target="_blank" rel="noopener noreferrer">源码补丁</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tools/fa4/rebuild.sh" target="_blank" rel="noopener noreferrer">重建</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tools/fa4/use.sh" target="_blank" rel="noopener noreferrer">启用</a>和<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tools/fa4/repro.py" target="_blank" rel="noopener noreferrer">探针</a>。旧版 split-KV 在最后一个块可能继续分配越界行。修复前后均可能显示 0.6.0，记录实际加载的 .so 路径、摘要和探针结果。对照两端必须一致。</li>
+<li><strong>固定 K7 先复测 2048 / C16。</strong> 用相同请求分别测 C8 和 C16，按纯 decode 与混合 prefill 分组。记录 P50/P95 TPOT、TTFT、输出吞吐、每步实际接受数及图命中率。计时和采集 trace 分开，保留 256 / C1 作为低并发对照。</li>
+<li><strong>AV 与缩词表分开测。</strong> 同一份支持 confidence head 的权重先比较 AV 关和开。看 <code>trimmed_steps</code>、<code>conf_moved</code>、准入量、实际接受量与可达档位的验证耗时。健康统计滞后一个窗口。若裁剪很多但验证耗时曲线平坦，优先检查图档位。再单测缩词表展开和 W8A8 K/V 投影。</li>
+<li><strong>提交前守住正确性。</strong> 检查拒绝草稿后的页表、上轮接受数大于当前长度、满批转小批、混合 prefill、不同状态跨度以及采样缓存。TP8、生产 OPD 权重、FIA Sink 模式 1 和 AV 跳过 CPU 长度同步均需独立验证性能。</li>
+</ol>
+<h3>FA4 现场批次检查</h3>
+<p>在已配置 Ascend 910 依赖且逻辑设备 0 映射到测试卡的容器中执行。传入已计算的 KV 前缀，探针内部加 8。默认只检查调度元数据。</p>
+<pre><code class="language-bash">python tools/fa4/repro.py --prefix 1153,347,808,505,1063,251,698,356
+</code></pre>
+<p>返回 0 表示该批分块合法，10 表示异常，2 表示未覆盖目标路径。历史修复版在这组 B4 快照上使用 11 个活跃核，最大行号 7。若需切换，在准备启动服务的终端执行 <code>source tools/fa4/use.sh</code> 后重测，首次会构建。已启动的进程不会自动替换算子。详见 <a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/adaptation_docs/2026-12-15_1214debug%E7%8E%B0%E5%9C%BA%E5%8C%85%E5%A4%8D%E7%8E%B0%E5%88%A4%E5%AE%9A.md" target="_blank" rel="noopener noreferrer">B4 复现判定</a>与<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/adaptation_docs/2026-12-14_FA4%E4%BF%AE%E5%A4%8D%E5%8C%85%E9%83%A8%E7%BD%B2%E4%B8%8E%E6%BA%90%E7%A0%81%E9%87%8D%E5%BB%BA%E6%8C%87%E5%8D%97.md" target="_blank" rel="noopener noreferrer">部署指南</a>。</p>
+<h3>验证依据与代码复查</h3>
+<div class="matrix"><table>
+<thead>
+<tr>
+<th>范围</th>
+<th>已有记录</th>
+<th>复查入口</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="范围">移植验收</td>
+<td data-label="已有记录">034 RC1 环境 CPU 1482 通过、2 跳过，CANN 9.3 算子 214 通过。Base 固定和 W8A8 AV 各通过 16 路并发</td>
+<td data-label="复查入口"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/adaptation_docs/2026-12-10_DSpark%E7%A7%BB%E6%A4%8D%E5%88%B0034%E8%BF%9B%E5%B1%95.md" target="_blank" rel="noopener noreferrer">移植记录</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tests/ut/ops/test_gdn_recurrent_dispatch.py" target="_blank" rel="noopener noreferrer">GDN 分派</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tests/e2e/nightly/single_node/ops/singlecard_ops/test_dcut_gdn_varlen.py" target="_blank" rel="noopener noreferrer">变长状态</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tests/ut/attention/test_fa4_kv_cache_layout.py" target="_blank" rel="noopener noreferrer">FA4 页布局</a></td>
+</tr>
+<tr>
+<td data-label="范围">TPOT 与采样</td>
+<td data-label="已有记录">最终候选 612 条计时请求完成，单卡采样一致性 6 项通过。单独的 W8A8 AV 回归 24 条完成，50 步中 47 步裁剪</td>
+<td data-label="复查入口"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/adaptation_docs/2026-12-11_DSparkTPOT%E4%BC%98%E5%8C%96.md" target="_blank" rel="noopener noreferrer">阶段数据与日志</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tests/ut/spec_decode/test_dspark_graph_contract.py" target="_blank" rel="noopener noreferrer">图回放</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_categorical_sample.py" target="_blank" rel="noopener noreferrer">采样测试</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tests/ut/spec_decode/test_adaptive_verification.py" target="_blank" rel="noopener noreferrer">AV 测试</a></td>
+</tr>
+<tr>
+<td data-label="范围">权重与微基准</td>
+<td data-label="已有记录">64K → 248320 有界展开的单卡数据仅用于算子比较。全词表主测不会走这段代码</td>
+<td data-label="复查入口"><a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/benchmarks/dspark_vocab_mapping.py" target="_blank" rel="noopener noreferrer">缩词表基准</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tests/ut/spec_decode/test_vocab_mapping.py" target="_blank" rel="noopener noreferrer">映射测试</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/3ba839111b463e012317be45ecb88f1da8284aab/tests/ut/patch/worker/test_qwen3_dspark_quantization.py" target="_blank" rel="noopener noreferrer">W8A8 测试</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>这些数字来自分支已有实验记录。本次交接按 Git 快照审阅源码，未重跑 NPU 压测。具备相应 Git 对象时，可在仓库根目录复核以下三个区间。</p>
+<pre><code class="language-bash"># 030 的 17 个源提交
+git log --reverse --oneline c09d3e20b..f85d846e3
+# 社区 RC1 到 TPOT 快照的实现差异
+git diff --stat f76408ca5 3ba839111 -- CMakeLists.txt csrc vllm_ascend
+# 隔离移植之后的运行时优化
+git diff 2e610dbe57992d282d6852acd34f39ead8d2e1e3 a6c6cb65e -- vllm_ascend
+</code></pre>
+</section>
+
+<footer>vLLM-Ascend / codex/034-dspark-tpot / 3ba839111 · 正文与图表可离线阅读，源码链接指向 GitHub 快照。</footer>
+</article>
+</main>
+<script>
+const q = s => document.querySelector(s);
+const rows = [...document.querySelectorAll('#port tbody tr')];
+q('#find').addEventListener('input', event => {
+  const term = event.target.value.toLowerCase().trim();
+  rows.forEach(row => row.hidden = !row.textContent.toLowerCase().includes(term));
+  q('output').textContent = rows.filter(r => !r.hidden).length + ' / ' + rows.length;
+});
+const grid = q('#perf figure + .matrix table');
+const labels = [...grid.tHead.rows[0].cells].slice(1,5).map(c => c.textContent);
+const loads = [...grid.tBodies[0].rows].map(row => [...row.cells].map(cell => cell.textContent));
+function draw(index) {
+  [...q('#tabs').children].forEach((b,i) => b.setAttribute('aria-pressed',i===index));
+  const values = loads[index].slice(1,5);
+  q('#plot').innerHTML = values.map((v,i) =>
+    '<div><span>'+labels[i]+'</span><i style="width:'+ (100*Number(v)/Math.max(...values)) +'%"></i><b>'+v+'</b></div>').join('');
+}
+loads.forEach((row,i) => {
+  const button=document.createElement('button');
+  button.textContent=row[0];
+  button.onclick=()=>draw(i);
+  q('#tabs').append(button);
+});
+draw(3);
+const sections = [...document.querySelectorAll('section')];
+function highlight(){
+  const current=sections.filter(el => el.getBoundingClientRect().top<=100).pop() || sections[0];
+  document.querySelectorAll('nav a').forEach(a => {
+    if(a.hash==='#'+current.id) a.setAttribute('aria-current','location');
+    else a.removeAttribute('aria-current');
+  });
+}
+addEventListener('scroll',highlight,{passive:true});
+highlight();
+</script>
+</body>
+</html>
