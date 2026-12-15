@@ -28,7 +28,7 @@ from vllm_ascend.device.hardware import AscendDeviceType
 from vllm_ascend.device.hardware_profile import get_hardware_profile
 
 
-@pytest.mark.parametrize("batch_kind", ["prefill", "mixed", "spec"])
+@pytest.mark.parametrize("batch_kind", ["prefill", "mixed", "spec", "prefix"])
 @pytest.mark.parametrize("backend", ["a5", "a2", "a3", "missing_fla", "other_device", "fp16"])
 def test_chunk32_raw_beta_routing(batch_kind, backend):
     """A5 FLA uses raw beta; other paths keep processed beta, including mixed/spec tokens."""
@@ -36,14 +36,14 @@ def test_chunk32_raw_beta_routing(batch_kind, backend):
     layer.dt_bias.fill_(1.75)
     layer.A_log.fill_(0.5)
     metadata = _make_mixed_metadata()
-    total = 5 if batch_kind == "spec" else 3
+    total = 5 if batch_kind in ("spec", "prefix") else 3
     prefill_tokens = torch.tensor([1, 2] if batch_kind == "mixed" else list(range(total)))
     decode_tokens = torch.tensor([0]) if batch_kind == "mixed" else None
     if batch_kind != "mixed":
         metadata.num_decodes = metadata.num_decode_tokens = 0
-        if batch_kind == "spec":
-            decode_tokens = torch.tensor([0, 2])
-            prefill_tokens = torch.tensor([1, 3, 4])
+        if batch_kind in ("spec", "prefix"):
+            decode_tokens = torch.tensor([0, 1] if batch_kind == "prefix" else [0, 2])
+            prefill_tokens = torch.tensor([2, 3, 4] if batch_kind == "prefix" else [1, 3, 4])
             metadata.spec_sequence_masks = torch.tensor([True, False])
             metadata.spec_token_indx = decode_tokens
             metadata.non_spec_token_indx = prefill_tokens
@@ -57,6 +57,7 @@ def test_chunk32_raw_beta_routing(batch_kind, backend):
                     num_accepted_tokens=torch.tensor([1], dtype=torch.int32),
                 ),
                 actual_seq_lengths=torch.tensor([0, 2], dtype=torch.int32),
+                spec_prefix_tokens=2 if batch_kind == "prefix" else None,
             )
         metadata.prefill_query_start_loc = torch.tensor([0, 3], dtype=torch.int32)
         conv_meta = metadata.non_spec_prefill_metadata.causal_conv1d
@@ -129,6 +130,14 @@ def test_chunk32_raw_beta_routing(batch_kind, backend):
         }
         for name, kwargs in replacements.items():
             mocks[name] = stack.enter_context(patch(f"vllm_ascend.attention.gdn.{name}", **kwargs))
+        if batch_kind == "prefix":
+            stack.enter_context(
+                patch.object(torch.Tensor, "index_copy_", side_effect=AssertionError("unexpected scatter"))
+            )
+            if backend == "a2":
+                stack.enter_context(
+                    patch.object(torch.Tensor, "index_select", side_effect=AssertionError("unexpected gather"))
+                )
         AscendGatedDeltaNetAttention._forward_core(layer, packed, b, a, output)
 
     use_fla = backend in ("a5", "a2", "a3")

@@ -670,6 +670,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         spec_decode = attn_metadata.spec_decode_metadata if has_spec_decode else None
         recurrent_backend = None if use_recoverssm else getattr(spec_decode, "recurrent_backend", None)
         use_dcut = recurrent_backend == "dcut"
+        prefix = getattr(spec_decode, "spec_prefix_tokens", None) if not use_recoverssm else None
         use_upstream_recurrent = spec_decode is not None and spec_decode.use_upstream_recurrent
         recurrent_dt_bias = getattr(self, "_recurrent_dt_bias_fp32", self.dt_bias)
         fuse_recurrent = (
@@ -692,6 +693,10 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
             if attn_metadata.num_prefills == 0 and attn_metadata.num_decodes == 0:
                 mixed_qkv_spec = mixed_qkv
                 mixed_qkv_non_spec = None
+            elif prefix is not None:
+                # Keep the packed layout required by both convolution kernels.
+                mixed_qkv_spec = mixed_qkv[:prefix].contiguous()
+                mixed_qkv_non_spec = mixed_qkv[prefix:].contiguous()
             else:
                 mixed_qkv_spec = mixed_qkv.index_select(0, spec_token_indx)
                 mixed_qkv_non_spec = mixed_qkv.index_select(0, non_spec_token_indx)
@@ -937,7 +942,10 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                 g, beta = a.unsqueeze(0), b.unsqueeze(0)
             else:
                 g, beta = DeviceOperator.fused_gdn_gating(self.A_log, a, b, self.dt_bias)
-            if is_mixed_batch:
+            if prefix is not None:
+                g_spec, g_non_spec = g[:, :prefix].contiguous(), g[:, prefix:].contiguous()
+                beta_spec, beta_non_spec = beta[:, :prefix].contiguous(), beta[:, prefix:].contiguous()
+            elif is_mixed_batch:
                 g_spec = g.index_select(1, spec_token_indx)
                 beta_spec = beta.index_select(1, spec_token_indx)
                 g_non_spec = g.index_select(1, non_spec_token_indx)
@@ -1254,7 +1262,10 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
             core_attn_out_non_spec, last_recurrent_state = None, None
 
         # 3. Merge core attention output
-        if has_spec_decode and core_attn_out_non_spec is not None:
+        if prefix is not None:
+            core_attn_out[:prefix] = core_attn_out_spec.squeeze(0)
+            core_attn_out[prefix:num_actual_tokens] = core_attn_out_non_spec.squeeze(0)
+        elif has_spec_decode and core_attn_out_non_spec is not None:
             merged_out = torch.empty(
                 (1, num_actual_tokens, *core_attn_out_spec.shape[2:]),
                 dtype=core_attn_out_non_spec.dtype,

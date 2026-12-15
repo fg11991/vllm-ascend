@@ -2636,6 +2636,32 @@ def test_graph_attaches_once_after_padding_and_reuses_final_buffers(builder_cls,
     assert len(set(pointers)) <= 1
 
 
+@pytest.mark.parametrize("ordered", [True, False])
+def test_adaptive_mixed_prefix_uses_total_not_per_request_host_lengths(ordered):
+    builder = _make_builder(
+        device=torch.device("cpu"), num_heads=32, num_speculative_tokens=3, enable_adaptive_verification=True
+    )
+    builder._dspark_recurrent_backend = "dcut"
+    lengths = [2, 2, 5] if ordered else [2, 5, 2]
+    common = create_common_attn_metadata(
+        BatchSpec(seq_lens=[12, 12, 12], query_lens=lengths), block_size=16, device=torch.device("cpu")
+    )
+    common.block_table_tensor = torch.arange(12, dtype=torch.int32).view(3, 4)
+    common.is_prefilling = torch.tensor([n == 5 for n in lengths])
+    # AV admitted two drafts on the second speculative row and none on the first.
+    common.query_start_loc = torch.tensor([0, 1, 4, 9] if ordered else [0, 1, 6, 9], dtype=torch.int32)
+    metadata = builder.build(
+        0,
+        common,
+        num_accepted_tokens=torch.tensor([3, 1, 1]),
+        num_decode_draft_tokens_cpu=torch.tensor([3 if n == 2 else -1 for n in lengths]),
+        num_actual_reqs=3,
+    )
+    assert metadata.spec_decode_metadata.spec_prefix_tokens == (4 if ordered else None)
+    assert metadata.spec_query_start_loc.tolist() == [0, 1, 4]
+    assert metadata.spec_token_indx.tolist() == ([0, 1, 2, 3] if ordered else [0, 6, 7, 8])
+
+
 @pytest.mark.parametrize("builder_cls", [AscendGDNAttentionMetadataBuilder, GDNAttentionMetadataBuilder310])
 @pytest.mark.parametrize("mixed_spec", [False, True])
 def test_prefill_builds_only_consumed_kernel_metadata(builder_cls, mixed_spec):

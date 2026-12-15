@@ -189,6 +189,9 @@ class GDNSpecDecodeMetadata:
     # Adaptive FULL graphs retain padded token tensors as query lengths vary.
     use_upstream_conv: bool = False
     recurrent_backend: str | None = None
+    # Mixed batches only. A single boundary suffices when all verification
+    # rows precede prefill, even if AV redistributes drafts within the prefix.
+    spec_prefix_tokens: int | None = None
 
 
 def _build_actual_seq_lengths(
@@ -1342,6 +1345,19 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         )
         if not materialize_spec_decode:
             self._attach_spec_decode_metadata(attn_metadata)
+            spec = attn_metadata.spec_decode_metadata
+            if (
+                spec is not None
+                and spec.recurrent_backend == "dcut"
+                and num_prefills
+                and spec_sequence_masks_cpu is not None
+                and spec_sequence_masks_cpu[:num_spec_decodes].all()
+                and 0 < num_spec_decode_tokens < m.num_actual_tokens
+                and attn_metadata.spec_token_indx.numel() == num_spec_decode_tokens
+            ):
+                # Prefix length is total tokens minus the exact prefill lengths.
+                # Never use the provisional host split between individual requests.
+                spec.spec_prefix_tokens = num_spec_decode_tokens
         self._attach_non_spec_decode_metadata(attn_metadata, non_spec_conv1d_cache_indices)
         # NPU gathers must use device indices, avoiding host-mask transfers on
         # every cache group. These request-level results remain shared on update.
