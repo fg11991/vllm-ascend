@@ -15,19 +15,19 @@ class TestTiling(unittest.TestCase):
 
     def test_ignores_idle_cores(self):
         self.words[34 + 13 * 12] = 8
-        self.assertEqual(check_tiling(self.words, 20), 0)
+        self.assertEqual(check_tiling(self.words, 20, 8), 0)
 
     def test_unpublished_count(self):
         self.words[31] = 0
-        self.assertEqual(check_tiling(self.words, 20), 10)
+        self.assertEqual(check_tiling(self.words, 20, 8), 10)
 
     def test_invalid_live_row(self):
         self.words[31] = 14
         self.words[34 + 13 * 12] = 8
         self.words[34 + 13 * 12 + 4] = 7
-        self.assertEqual(check_tiling(self.words, 20), 10)
+        self.assertEqual(check_tiling(self.words, 20, 8), 10)
 
     def test_non_split_and_unknown_layout_are_inconclusive(self):
         self.words[31:33] = [0, 0]
-        self.assertEqual(check_tiling(self.words, 20), 2)
-        self.assertEqual(check_tiling([], 20), 2)
+        self.assertEqual(check_tiling(self.words, 20, 8), 2)
+        self.assertEqual(check_tiling([], 20, 8), 2)

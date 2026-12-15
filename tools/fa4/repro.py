@@ -9,14 +9,13 @@ import os
 import sys
 from pathlib import Path
 
-PREFIX_LENGTHS = (1758, 1830, 1391, 842, 420, 375, 1396, 312)
+DEFAULT_PREFIX_LENGTHS = (1758, 1830, 1391, 842, 420, 375, 1396, 312)
 QUERY = 8
-BATCH = len(PREFIX_LENGTHS)
 # Ascend 910 FAInferStaticTilingData offsets in int32 words.
 HEADER, CORE_SIZE, MAX_CORES = 34, 12, 25
 
 
-def check_tiling(words: list[int], cores: int) -> int:
+def check_tiling(words: list[int], cores: int, batch: int) -> int:
     if not 0 < cores <= MAX_CORES or len(words) < HEADER + cores * CORE_SIZE:
         print("无法判定，分块元数据布局不匹配")
         return 2
@@ -28,11 +27,12 @@ def check_tiling(words: list[int], cores: int) -> int:
     active = need if 0 < need <= cores else cores
     rows = [(words[i], words[i + 4]) for i in range(HEADER, HEADER + CORE_SIZE * active, CORE_SIZE)]
     print(f"needCoreNum={need} flashDecodeFlag={flag} maxBatchIdx={max(map(max, rows))}")
+    print(f"合法行号 0..{batch - 1}，各核起止行 {' '.join(f'({s},{e})' for s, e in rows)}")
     for core, (start, end) in enumerate(rows):
-        if not 0 <= start <= end < BATCH:
+        if not 0 <= start <= end < batch:
             print(f"复现分块异常：核 {core} 的起止行 ({start}, {end}) 超出合法范围或次序错误")
             return 10
-    if need != active or rows[-1][1] != BATCH - 1:
+    if need != active or rows[-1][1] != batch - 1:
         print("复现分块异常：活跃核数无效或未覆盖最后一行")
         return 10
     print("分块正常")
@@ -42,7 +42,17 @@ def check_tiling(words: list[int], cores: int) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", action="store_true", help="仅限独占空闲卡。实际下发 attention，旧版可能崩溃")
-    kernel = parser.parse_args().kernel
+    parser.add_argument(
+        "--prefix",
+        default=",".join(map(str, DEFAULT_PREFIX_LENGTHS)),
+        help="逗号分隔的各请求 KV 前缀长度，取崩溃快照的 num_computed_tokens（脚本内部各加一个 query 块）",
+    )
+    opts = parser.parse_args()
+    kernel = opts.kernel
+    prefix_lengths = tuple(int(x) for x in opts.prefix.split(","))
+    batch = len(prefix_lengths)
+    if batch < 1:
+        raise SystemExit("--prefix 至少需要一个长度")
     if kernel:
         os.environ["ASCEND_LAUNCH_BLOCKING"] = "1"
 
@@ -58,22 +68,22 @@ def main() -> int:
     so = next(Path(fa.__file__).parent.glob("flash_attn_npu_4*.so"))
     print(f"{name}  {so}  md5={hashlib.md5(so.read_bytes()).hexdigest()}", flush=True)
     torch.manual_seed(72)
-    lengths = [x + QUERY for x in PREFIX_LENGTHS]
+    lengths = [x + QUERY for x in prefix_lengths]
     max_k = 131072
     if kernel:
         page = 128
         pages = (max(lengths) + page - 1) // page
         max_k = pages * page
-        q = torch.randn(BATCH * QUERY, 6, 256, dtype=torch.bfloat16, device="npu")
-        shape = (BATCH * pages, page, 1, 256)
+        q = torch.randn(batch * QUERY, 6, 256, dtype=torch.bfloat16, device="npu")
+        shape = (batch * pages, page, 1, 256)
         k = torch.randn(shape, dtype=torch.bfloat16, device="npu")
         v = torch.randn(shape, dtype=torch.bfloat16, device="npu")
-        table = torch.arange(BATCH * pages, dtype=torch.int32, device="npu").view(BATCH, pages)
+        table = torch.arange(batch * pages, dtype=torch.int32, device="npu").view(batch, pages)
     args = dict(
         max_seqlen_q=QUERY,
         max_seqlen_k=max_k,
         seqused_k=torch.tensor(lengths, dtype=torch.int32, device="npu"),
-        cu_seqlens_q=torch.arange(BATCH + 1, dtype=torch.int32, device="npu") * QUERY,
+        cu_seqlens_q=torch.arange(batch + 1, dtype=torch.int32, device="npu") * QUERY,
         causal=True,
         num_splits=0,
     )
@@ -81,7 +91,9 @@ def main() -> int:
         nheads=6, nheads_kv=1, headdim=256, window_size_left=-1, window_size_right=-1, **args
     )
     result = check_tiling(
-        md.cpu().view(torch.int32).flatten().tolist(), torch.npu.get_device_properties(0).cube_core_num
+        md.cpu().view(torch.int32).flatten().tolist(),
+        torch.npu.get_device_properties(0).cube_core_num,
+        batch,
     )
     if kernel and result != 2:
         sys.stdout.flush()
