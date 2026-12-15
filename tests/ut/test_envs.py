@@ -14,6 +14,7 @@
 
 import inspect
 import os
+from unittest.mock import patch
 
 import vllm_ascend.envs as envs_ascend
 from tests.ut.base import TestBase
@@ -69,6 +70,7 @@ class TestEnvVariables(TestBase):
             with self.subTest(var=var_name):
                 getattr(envs_ascend, var_name)
 
+    @patch.dict(os.environ, VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK="0")
     def test_boolean_env_parsing_and_invalid_values(self):
         # Only 0/1 are accepted; every other value must fail loudly.
         rejected = ["true", "false", "yes", "no", "on", "off", "2", "enabled"]
@@ -123,6 +125,10 @@ def test_dspark_attention_backend_compatibility(monkeypatch):
     name = "VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK"
     monkeypatch.delenv(name, raising=False)
     assert envs_ascend.VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK == 0
+    monkeypatch.delenv("VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC", raising=False)
     for mode in range(3):
         monkeypatch.setenv(name, str(mode))
         assert mode == envs_ascend.VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK
+        assert envs_ascend.VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC is (mode == 2)
+    monkeypatch.setenv("VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC", "0")
+    assert not envs_ascend.VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC

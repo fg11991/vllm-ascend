@@ -1067,7 +1067,6 @@ class NPUModelRunner(GPUModelRunner):
             cu_num_logits_np = np.empty(num_reqs + 1, dtype=np.int32)
             cu_num_logits_np[0] = 0
             np.cumsum(num_logits, out=cu_num_logits_np[1:])
-            cu_num_logits = async_copy_to_gpu(cu_num_logits_np, device=self.device)
 
         adaptive_verification_manager = self.adaptive_verification
         adaptive_verification_active = (
@@ -1107,10 +1106,14 @@ class NPUModelRunner(GPUModelRunner):
                 uniform_query_len=batch_desc.uniform_token_count,
             )
 
-        query_start_loc = self.input_buffers.query_start_loc
-        async_copy_to_gpu(query_start_loc_np, out=query_start_loc)
-
-        if adaptive_verification_active:
+        # AV writes both device offsets in reallocate_drafts. Uploading
+        # the provisional CPU layout first only queues two redundant copies.
+        if not adaptive_verification_active:
+            if draft_tokens:
+                cu_num_logits = async_copy_to_gpu(cu_num_logits_np, device=self.device)
+            query_start_loc = self.input_buffers.query_start_loc
+            async_copy_to_gpu(query_start_loc_np, out=query_start_loc)
+        else:
             num_scheduled_draft_tokens = total_num_draft_tokens
             note_graph_mode = getattr(adaptive_verification_manager, "note_graph_mode", None)
             if note_graph_mode is not None:

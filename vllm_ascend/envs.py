@@ -103,8 +103,11 @@ env_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK": lambda: int(os.getenv("VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK", "0")),
     # Use causal FA4 for a supported Qwen DSpark target. 0/1, default 0.
     "VLLM_ASCEND_FA4_TARGET_ATTN": lambda: _bool_env("VLLM_ASCEND_FA4_TARGET_ATTN", False),
-    # Bypass the host length snapshot on the FA4 adaptive lane. 0/1, default 0.
-    "VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC": lambda: _bool_env("VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC", False),
+    # Default to device lengths for FA4 drafting (mode 2). The runner also
+    # checks the actual target/draft backends and parallelism. Set 0 to opt out.
+    "VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC": lambda: _bool_env(
+        "VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC", os.getenv("VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK", "0").strip() == "2"
+    ),
 }
 
 # end-env-vars-definition
