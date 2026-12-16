@@ -1,0 +1,1035 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DSpark 投机推理代码流程图 · vLLM-Ascend 0.34</title>
+<style>
+:root{--ink:#132e46;--text:#334f64;--muted:#546d80;--rule:#d3e1eb;--paper:#f1f6fa;--blue:#255abd;--teal:#007062;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
+*{box-sizing:border-box}
+body{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);background:var(--paper);margin:0;overflow-wrap:anywhere}
+main{width:min(1510px,94%);margin:0 auto;padding:24px 0 44px}
+h1,h2,h3,h4,p{margin:0}
+h1,h2,h3,h4,strong,b{color:var(--ink)}
+h1{font-size:clamp(27px,2.5vw,40px);line-height:1.25;letter-spacing:-.04em}
+h1 em{font-style:normal;color:var(--teal)}
+h2{font-size:21px;line-height:1.4}
+h3{font-size:17px}
+p+p{margin-top:9px}
+a{color:var(--blue);text-underline-offset:3px}
+button,select,input{font:inherit;color:inherit;cursor:pointer}
+button,select{border:1px solid var(--rule);border-radius:8px;background:#fff;padding:6px 12px}
+button:hover,select:hover{border-color:var(--blue);color:var(--blue)}
+:focus-visible{outline:3px solid #e58b20;outline-offset:3px}
+code,.mono{font: .91em/1.5 var(--mono);overflow-wrap:anywhere}
+code{background:var(--paper);padding:1px 4px;border-radius:3px}
+.flex,header,.controls,.paging,.stitle,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding-bottom:16px}
+.kicker{color:var(--muted);font:600 12px/1.6 var(--mono);margin-bottom:6px;letter-spacing:.025em}
+header p{margin-top:8px}
+nav{display:flex;align-items:center;gap:16px;font-size:14px}
+nav a{text-decoration:none}
+nav button{font-size:13px}
+.base{--tag:#496279;--fill:#ebf1f6}
+.port{--tag:#166452;--fill:#d9f3e9}
+.adapt{--tag:#2351aa;--fill:#e1edff}
+.r1{--tag:#7041ab;--fill:#efe6fc}
+.r2{--tag:#974504;--fill:#ffead4}
+.tag{display:inline-block;background:var(--fill);color:var(--tag);border-radius:5px;font-size:11px;font-weight:600;line-height:1.5;padding:2px 6px;white-space:nowrap}
+.controls{padding:10px 0 14px;font-size:13px}
+#filters{display:flex;flex-wrap:wrap;gap:6px}
+#filters button{padding:5px 11px;border:1px solid transparent;background:var(--fill,#fff);color:var(--tag,var(--ink));font-weight:550}
+#filters button[aria-pressed=true]{background:var(--tag,var(--ink));color:#fff}
+#filters button:hover{border-color:var(--tag,var(--ink))}
+.hint,small{font-size:13px;color:var(--muted)}
+.board{display:grid;grid-template-columns:minmax(0,1.94fr) minmax(340px,1fr);gap:16px;align-items:start}
+.panel{border:1px solid var(--rule);background:#fff;border-radius:16px}
+.map{padding:20px 25px 18px 44px;background:radial-gradient(#dbe7f0 .85px,transparent 1px) 0 0/16px 16px,#f9fcff}
+.stitle{font-weight:650;font-size:15px;color:var(--ink);line-height:1.5;margin-bottom:11px}
+.stitle span{font-size:12px;font-weight:500;color:var(--muted)}
+#setup,.cycle{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px 30px;position:relative}
+.node{position:relative;display:flex;flex-direction:column;align-items:stretch;text-align:left;min-width:0;padding:12px 12px 11px;background:white;border:1px solid #c7d9e6;box-shadow:0 2px 4px #0d2d4610;border-radius:10px;line-height:1.4;scroll-margin:30px}
+.head{display:flex;align-items:center;gap:8px;color:var(--ink);font-size:clamp(14px,1.14vw,17px);font-weight:650}
+.seq{background:#e9f0f6;color:#39536d;font:600 12px/24px var(--mono);text-align:center;min-width:25px;border-radius:6px}
+.node .fn{font:12px/1.45 var(--mono);color:#345d8c;margin:7px 0 4px}
+.node .what{font-size:13px;color:#4a6279;flex:1}
+.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:9px}
+.node[aria-pressed=true]{border-color:var(--blue);background:#f2f7ff;box-shadow:0 0 0 2px var(--blue)}
+.node[aria-pressed=true] .seq{background:var(--blue);color:white}
+.node[data-match=false]{background:#f6f9fc;box-shadow:none;border-color:#dce6ed}
+.node[data-match=false]>*{opacity:.55}
+.node[data-match=true]{border-color:var(--focus)}
+#setup .node{padding-block:9px}
+#setup .what{display:none}
+#setup .fn{margin-bottom:0}
+#setup .tags{margin-top:6px}
+.intro{padding:13px 0 15px;font-size:13px;line-height:1.65;color:var(--muted)}
+.cycle>.node:nth-of-type(4){grid-row:2;grid-column:3}
+.cycle>.node:nth-of-type(5){grid-row:2;grid-column:2}
+.cycle>.node:nth-of-type(6){grid-row:2;grid-column:1}
+.node:after{position:absolute;pointer-events:none;font:22px/1.2 var(--mono);color:#506d87}
+#setup .node:not(:last-child):after,.cycle .node:is(:nth-of-type(1),:nth-of-type(2),:nth-of-type(7),:nth-of-type(8)):after{content:"→";left:100%;width:32px;top:calc(50% - 13px);text-align:center}
+.cycle .node:is(:nth-of-type(4),:nth-of-type(5)):after{content:"←";right:100%;width:32px;top:calc(50% - 13px);text-align:center}
+.cycle .node:is(:nth-of-type(3),:nth-of-type(6)):after{content:"↓";top:100%;left:calc(50% - 7px);padding-top:1px}
+.loop{position:absolute;inset:16% -12px -32px -24px;border:2px dashed #298c82;border-right:none;border-radius:13px 0 0 13px;pointer-events:none;clip-path:polygon(0 0,24px 0,24px 94%,84% 94%,84% 100%,0 100%);z-index:0}
+.loop:before{content:"";position:absolute;left:12px;top:-1px;border:5px solid transparent;border-top:0;border-left:8px solid var(--teal)}
+.back{position:absolute;bottom:-31px;height:31px;right:16.6%;border-right:2px dashed #298c82}
+.looplabel{text-align:center;font-size:13px;color:var(--teal);margin-top:20px;position:relative}
+.looplabel span{background:#f9fcff;padding:0 9px;font-weight:600}
+aside{padding:19px 21px;scroll-margin:10px}
+.paging{font-size:13px;border-bottom:1px solid var(--rule);padding-bottom:13px}
+.paging button{padding:4px 10px}
+.paging span{font:600 13px var(--mono);color:var(--blue)}
+#inspect h2{margin:13px 0 5px}
+#inspect .fn{font:13px var(--mono);color:var(--blue)}
+.io{background:#eaf6f5;border-left:3px solid var(--teal);padding:10px 12px;color:#11584f;border-radius:0 6px 6px 0;font-weight:550;margin:14px 0;font-size:14px}
+.change{display:flex;align-items:baseline;gap:9px;margin:11px 0;font-size:14px}
+#inspect h3,.entry h3{font-size:14px;border-top:1px solid var(--rule);margin-top:14px;padding-top:12px}
+.refs{margin:7px 0 0;display:grid;gap:9px}
+.refs a{text-decoration:none;font-size:13px;line-height:1.4;display:block}
+.refs a:hover{text-decoration:underline}
+.refs small{font:11.5px/1.4 var(--mono);display:block;margin-top:2px;color:var(--muted)}
+.refs span{font-size:11px;display:inline-block;border:1px solid #c9d8e6;border-radius:4px;color:#476178;padding:0 4px;margin-right:6px}
+#locate{display:none}
+#demo,#changes,#guide{margin-top:20px;padding:24px 28px;scroll-margin-top:18px}
+#demo>p,#changes>p,#guide>p{margin:7px 0 16px}
+.sim{display:grid;grid-template-columns:minmax(240px,.85fr) minmax(0,2fr);gap:30px}
+.knobs{background:var(--paper);border-radius:10px;padding:15px 19px}
+.knobs label{display:flex;justify-content:space-between;font-weight:600;font-size:14px}
+.knobs input{display:block;width:100%;margin:11px 0 18px;accent-color:var(--teal)}
+.knobs select{width:100%;margin-bottom:15px;font-size:14px}
+.knobs output{font:600 16px var(--mono);color:var(--teal)}
+.tokens{display:grid;grid-template-columns:112px 1fr;align-items:center;gap:12px;padding:6px 0}
+.tokens>div{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.tok{font:600 14px/38px var(--mono);text-align:center;min-width:44px;border:1px solid #b9cde4;background:#eef5ff;color:#2351aa;border-radius:6px}
+.tok.no{color:#526675;background:#f1f4f7;border-style:dashed;border-color:#beccda;text-decoration:line-through}
+.tok.ok{background:#dcf6ed;color:#006352;border-color:#89cdbc}
+.tok.reject{background:#ffebe3;color:#a43c19;border-color:#f1b294}
+.tok.extra{background:#f1e8ff;color:#65359e;border-color:#c8adeb}
+.tok.anchor{color:var(--ink);background:white;border-color:#8ea7bc}
+#story{font-size:14px;margin-top:12px}
+#flowout{color:var(--teal);font-weight:600;margin-top:9px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-bottom:9px}
+.legend i{display:inline-block;height:10px;width:10px;border-radius:2px;margin-right:4px}
+.legend i.ok{background:#3ab48a}.legend i.reject{background:#e17345}.legend i.no{background:#cbd6e2}.legend i.extra{background:#956ada}
+#changes .row{display:grid;grid-template-columns:155px minmax(0,1.35fr) minmax(0,1fr);gap:20px;border-top:1px solid var(--rule);padding:15px 0;align-items:start;font-size:14px}
+.row button{display:inline-block;padding:1px 6px;margin:6px 4px 0 0;font:12px/1.6 var(--mono);color:var(--blue)}
+.row h3{font-size:15px}
+.row p{margin:0}
+details{border-top:1px solid var(--rule);padding:10px 0}
+summary{font-weight:600;color:var(--ink);cursor:pointer}
+details p{padding:9px 0 0;font-size:14px}
+footer{font-size:12px;margin-top:20px;color:var(--muted)}
+.entry{padding:14px 0}
+#printNodes{display:none}
+@media(min-width:1160px){aside{position:sticky;top:12px;max-height:calc(100vh - 28px);overflow:auto;scrollbar-width:thin}}
+@media(max-width:1159px){.board{grid-template-columns:1fr}.head{font-size:16px}#locate{display:inline-block}.refs{grid-template-columns:1fr 1fr}.map{padding-right:30px}.node{padding:10px}.sim{gap:16px}.tokens{grid-template-columns:1fr;gap:5px}.tok{min-width:36px}.loop{clip-path:polygon(0 0,24px 0,24px 94%,84% 94%,84% 100%,0 100%)}}
+@media(max-width:735px){
+main{width:94%;padding-top:14px}header{gap:10px;padding-bottom:3px}header p{font-size:14px}.kicker{font-size:11px}
+.map,#demo,#changes,#guide,aside{padding:16px}
+#setup,.cycle{grid-template-columns:minmax(0,1fr);gap:23px}
+.cycle>.node:nth-of-type(n){grid-area:auto}
+.node:not(:last-child):after,#setup .node:not(:last-child):after,.cycle .node:nth-of-type(n):not(:last-of-type):after{content:"↓";top:100%;left:calc(50% - 7px);right:auto;width:14px;line-height:22px;padding:0;font-size:19px}
+.loop,.back{display:none}.looplabel{margin:14px 0 0}.head{font-size:15px}.node{padding:10px 12px}
+.tags{margin-top:5px}.node .fn{margin:3px 0}#setup .node{padding:8px 12px}
+.refs,.sim{grid-template-columns:1fr}.tokens>div{gap:3px}.tok{min-width:29px;line-height:32px;font-size:12px}
+#changes .row{grid-template-columns:1fr;gap:7px}.stitle{gap:3px}
+nav{font-size:13px;gap:11px}.controls{gap:6px}#filters button{font-size:12px;padding:5px 9px}
+}
+@page{size:A4;margin:12mm}
+@media print{body{background:white;font-size:10pt}main{width:100%;padding:0}nav,aside,.controls,.knobs,footer,.row button{display:none}.board,.sim,#printNodes{display:block}.map{background:white;padding:12px 20px 12px 34px}.node[data-match=false]>*{opacity:1}.node{box-shadow:none!important;border:1px solid #8195ad!important}.head{font-size:11pt}.seq,.tag{color:var(--ink)!important}.node .fn{font-size:9pt}.map,.entry,.row,.tokens{break-inside:avoid}.entry{break-before:auto}#demo{break-before:page}#printNodes{break-before:page}.refs{grid-template-columns:1fr 1fr}.loop{border-color:var(--teal)}.panel{margin:0}h2,h3{break-after:avoid}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><div class="kicker">vLLM-Ascend / 0.34.0rc1　·　MRV2　·　034-dspark-av-tpot</div>
+<h1><em>DSpark</em> 投机推理代码流程图</h1>
+<p>先验证上一轮草稿，再提下一轮候选。主模型决定哪些 token 能输出。</p></div>
+<nav><a href="#demo">K7 演示</a><a href="#changes">改动对照</a><a href="#guide">读代码</a><button id="print">打印 / PDF</button></nav>
+</header>
+<div class="controls"><div id="filters" role="group" aria-label="按改动高亮流程节点"></div><span id="hint" class="hint">点击节点看源码，按左右方向键切换步骤</span></div>
+<div class="board">
+<div id="map" class="map panel">
+<div class="stitle">启动与初始化 <span>加载模型时执行一次</span></div>
+<div id="setup"></div>
+<p class="intro"><strong>首次进入</strong>　主模型先处理提示词，完成 prefill 后采出首个 token，再从 06 生成第一批草稿。下面从已有草稿的解码步开始。</p>
+<div class="stitle">每步解码 <span>01–03 主模型前向　04–05 确认输出　06–09 下一轮提案</span></div>
+<div class="cycle" id="cycle"><div class="loop"></div><div class="back"></div></div>
+<div class="looplabel"><span>↩ 09 → 01　携带新草稿和锚点，进入下一步</span></div>
+</div>
+<aside class="panel" id="panel">
+<div class="paging"><button id="prev">← 上一步</button><span id="count"></span><button id="next">下一步 →</button><button id="locate">回到图中</button></div>
+<div id="inspect" aria-live="polite"></div>
+</aside>
+</div>
+<section id="demo" class="panel">
+<div class="flex"><h2>一轮 K7 到底能输出几个 token？</h2><button id="reset">恢复示例</button></div>
+<p>以下用一个普通解码请求演示。K7 表示草稿先提 7 个候选。拖动滑块模拟准入和接受结果，观察主模型处理的输入和最终输出。</p>
+<div class="sim">
+<div class="knobs">
+<select id="mode" aria-label="验证方式"><option value="av">AV 开启 · 可裁剪候选</option><option value="fixed">固定 K7 · 满宽送验</option></select>
+<label for="admit">送验草稿 m <output id="mv"></output></label>
+<input id="admit" type="range" min="0" max="7" value="4">
+<label for="accept">接受前缀 a <output id="av"></output></label>
+<input id="accept" type="range" min="0" max="4" value="2">
+<small>示例不含提前停止、EOS 或剩余长度限制。滑块用于解释计数，不模拟模型概率。</small>
+</div>
+<div>
+<div class="legend"><span><i class="ok"></i>接受</span><span><i class="reject"></i>首次拒绝</span><span><i class="no"></i>不再使用</span><span><i class="extra"></i>新采样</span></div>
+<div class="tokens"><b>上一轮候选</b><div id="draft"></div></div>
+<div class="tokens"><b>02 主模型输入</b><div id="input"></div></div>
+<div class="tokens"><b>04 验证结果</b><div id="verify"></div></div>
+<div class="tokens"><b>05 本步新输出</b><div id="output"></div></div>
+<p id="story"></p><p id="flowout" aria-live="polite"></p>
+</div></div>
+</section>
+<section class="panel" id="changes">
+<h2>从 030 到 034，改动落在哪里？</h2>
+<p>点编号回到对应节点。两轮性能数字均来自 910B3 TP4 的 Qwen3.8-27B + FullVocab，2048 输入、128 输出、并发 8。TPOT 衡量首个 token 之后平均每生成一个 token 的耗时。</p>
+<div id="rows"></div>
+<small>第一轮对照移植完成版，第二轮对照已经包含第一轮优化的版本。两组各自固定 AV 状态，不能相加，也不能直接推断开关 AV 的收益。历史数据未在本页重测。</small>
+</section>
+<section class="panel" id="guide">
+<h2>读源码时容易混淆的地方</h2>
+<p>以 Qwen 混合模型、TP4、概率草稿、普通逐 token 拒绝采样为例。图中箭头描述逻辑依赖，异步输出、跨卡通信和图内算子可能重叠。</p>
+<details open><summary>为什么插件里的 sample_tokens 和 propose 很短？</summary>
+<p><code>NPUModelRunner.sample_tokens</code> 调用 <code>super().sample_tokens</code>，关键顺序写在 vLLM 核心的 GPUModelRunner 中。继承关系是 AscendDSparkSpeculator → DSparkSpeculator → DFlashSpeculator。DFlash 提供提案框架，DSpark 覆写生成方法，Ascend 再适配后端、图和采样算子。</p></details>
+<details><summary>为什么主模型有 8 个位置，草稿主干可能只有 7 个？</summary><p>主模型以旧锚点加 7 个候选作为输入，最后一个位置可以预测额外 token。草稿主干在 <code>sample_from_anchor=true</code> 下用锚点本身预测第一个候选，另 6 个位置预测后续候选。两边长度不同，不能共用同一份请求边界。</p></details>
+<details><summary>怎样从启动配置确认走了哪条路？</summary><p><code>VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK=2</code> 请求草稿 FA4，<code>VLLM_ASCEND_FA4_TARGET_ATTN=1</code> 请求目标 FA4。实际选择还受模型、dtype、并行和缓存布局限制。AV 由 <code>enable_adaptive_verification</code> 单独开启。运行日志中的 <code>trimmed_steps</code> 反映是否裁剪，<code>admitted</code> 仅表示准入，和最终接受数不同。</p></details>
+<details><summary>采样融合为什么还要先舍入一次？</summary><p>旧路径先计算 <code>(logits.float() + bias.float()).to(logits.dtype)</code>。融合保留这次舍入，再写缓存和做温度缩放。例如 2.0 与 2.0001 转为 BF16 后相同，若省去舍入，两个候选的排序可能改变。历史 6 个用例中 3 个验证融合、3 个验证广播回退，逐值比较 token 和 FP32 缓存。算子测试无法证明所有模型输出完全一致。</p></details>
+</section>
+<div id="printNodes"></div>
+<footer><span>源码快照　vLLM 62d4bc3c7 · vLLM-Ascend 4aad36a5b　/　2026-12-16</span><span>图解与演示可离线使用，源码链接需联网。</span></footer>
+</main>
+<script>
+const nodes=[
+ {
+  "code": "A",
+  "title": "选择模型与后端",
+  "func": "init_speculator",
+  "summary": "创建 Ascend 草稿器",
+  "io": "启动配置 → 模型类与可用后端",
+  "body": "这里有两个不同的选择。method=dspark 决定谁来生成草稿。注意力配置则决定哪些层能使用 FA4 或 FIA Sink。NPUModelRunner 通过工厂将上游 DSparkSpeculator 映射到 AscendDSparkSpeculator，后者继承了上游的生成逻辑。",
+  "changes": [
+   [
+    "base",
+    "034 的 MRV2 已有 DSpark 和草稿器工厂。后续代码中的 super() 会进入 vLLM 核心。"
+   ],
+   [
+    "port",
+    "引入主模型因果 FA4 和草稿非因果 FA4 / FIA Sink。"
+   ],
+   [
+    "adapt",
+    "目标侧通过 backend_per_kind 传递选择。并行草稿能力从 speculator_config 读取，LM head TP 为 1 时视为未切分。"
+   ]
+  ],
+  "refs": [
+   [
+    "插件",
+    "创建 NPU 草稿器",
+    "vllm_ascend/worker/v2/model_runner.py",
+    305,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L305"
+   ],
+   [
+    "插件",
+    "映射 DSpark 类",
+    "vllm_ascend/worker/v2/spec_decode/__init__.py",
+    38,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/__init__.py#L38"
+   ],
+   [
+    "插件",
+    "配置目标 FA4",
+    "vllm_ascend/platform.py",
+    1071,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/platform.py#L1071"
+   ],
+   [
+    "插件",
+    "选择各层后端",
+    "vllm_ascend/platform.py",
+    1041,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/platform.py#L1041"
+   ],
+   [
+    "插件",
+    "检查并行草稿能力",
+    "vllm_ascend/attention/fa4_v1.py",
+    165,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/attention/fa4_v1.py#L165"
+   ]
+  ]
+ },
+ {
+  "code": "B",
+  "title": "加载草稿权重",
+  "func": "load_draft_model",
+  "summary": "校验词表与量化权重",
+  "io": "目标模型 + 草稿权重 → 可用的输出头",
+  "body": "草稿模型可以只保留目标词表的一部分。缩词表中第 i 行对应的目标 token ID 为 i + d2t[i]。如果映射错了，即使输出张量形状完全正确，主模型也会验证错误的 token。",
+  "changes": [
+   [
+    "port",
+    "迁入 d2t 校验、缺失 LM head 时按行派生权重，以及独立 ModelSlim W8A8 草稿支持。"
+   ],
+   [
+    "adapt",
+    "记录 checkpoint 是否实际携带映射，避免把缺权重误当成合法的全零偏移。保留自带输出头，只有未量化的目标头可用于派生。全词表直接绕过映射。"
+   ]
+  ],
+  "refs": [
+   [
+    "核心",
+    "由核心加载草稿模型",
+    "vllm/v1/worker/gpu/model_runner.py",
+    434,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L434"
+   ],
+   [
+    "插件",
+    "Ascend 加载入口",
+    "vllm_ascend/worker/v2/spec_decode/dspark/speculator.py",
+    105,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py#L105"
+   ],
+   [
+    "插件",
+    "记录 checkpoint 内容",
+    "vllm_ascend/models/qwen3_dspark.py",
+    40,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/models/qwen3_dspark.py#L40"
+   ],
+   [
+    "插件",
+    "校验并确定输出头",
+    "vllm_ascend/worker/v2/spec_decode/vocab_mapping.py",
+    50,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/vocab_mapping.py#L50"
+   ],
+   [
+    "插件",
+    "映射独立量化权重",
+    "vllm_ascend/patch/worker/patch_qwen3_dflash.py",
+    38,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/patch/worker/patch_qwen3_dflash.py#L38"
+   ]
+  ]
+ },
+ {
+  "code": "C",
+  "title": "准备缓存与图",
+  "func": "initialize_kv_cache",
+  "summary": "建 KV 组、AV 管理器与图",
+  "io": "模型与缓存规格 → 持久缓冲、图、预算管理器",
+  "body": "KV 缓存保存注意力要用的历史键和值。主模型和草稿的 query 长度可以不同，所以它们各自准备注意力元数据。FULL 图将一段已捕获的计算重复执行，输入缓冲地址固定，内容每步更新。",
+  "changes": [
+   [
+    "base",
+    "沿用 034 的变长图、AV 管理器工厂和预算分配。AV 是自适应验证，控制每步送给主模型的草稿数量。"
+   ],
+   [
+    "port",
+    "迁入 D-Cut 卷积、D-Cut GDN 和 legacy GDN 算子。AV 包装层修复非有限置信度并异步记录裁剪情况。"
+   ],
+   [
+    "adapt",
+    "目标侧跳过由草稿器单独构造的纯草稿组，保留缓存组编号。FIA 长度缓冲额外预留一行，录图时绑定当前 NPU 流。"
+   ]
+  ],
+  "refs": [
+   [
+    "插件",
+    "分离草稿层组",
+    "vllm_ascend/worker/v2/model_runner.py",
+    640,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L640"
+   ],
+   [
+    "插件",
+    "调用上游 AV 工厂",
+    "vllm_ascend/patch/worker/patch_model_runner.py",
+    109,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/patch/worker/patch_model_runner.py#L109"
+   ],
+   [
+    "插件",
+    "包装原管理器",
+    "vllm_ascend/worker/v2/spec_decode/dspark/adaptive_verification.py",
+    21,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/dspark/adaptive_verification.py#L21"
+   ],
+   [
+    "插件",
+    "FIA 额外占位行",
+    "vllm_ascend/worker/v2/input_batch.py",
+    53,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/input_batch.py#L53"
+   ],
+   [
+    "插件",
+    "图捕获流",
+    "vllm_ascend/worker/v2/utils.py",
+    162,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/utils.py#L162"
+   ],
+   [
+    "插件",
+    "编译状态算子",
+    "csrc/build_aclnn.sh",
+    127,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/csrc/build_aclnn.sh#L127"
+   ]
+  ]
+ },
+ {
+  "code": "01",
+  "title": "决定送验预算",
+  "func": "get_num_tokens",
+  "summary": "先算整批能验多少",
+  "io": "调度结果 + 历史置信度 → 批次总预算",
+  "body": "新请求先计算提示词，称为 prefill。提示词处理完成后，主模型先给出第一个 token，草稿器才有起点。图中展示之后反复执行的 decode 步。对已有草稿的请求，execute_model 先收集调度信息，再选择图档位。",
+  "changes": [
+   [
+    "base",
+    "固定 K7 时，正常满宽解码每个请求有 7 个候选。开启 AV 后，CPU 根据已回传的置信度和实测耗时表，选择预计单位时间产出最多的整批预算。"
+   ],
+   [
+    "adapt",
+    "保留上游的预算和图选择。短 prefill 混入时需满足原生 decode 图条件，不能仅凭 token 数很少就套用纯解码图。"
+   ]
+  ],
+  "refs": [
+   [
+    "插件",
+    "NPUModelRunner.execute_model",
+    "vllm_ascend/worker/v2/model_runner.py",
+    809,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L809"
+   ],
+   [
+    "核心",
+    "收集批次并分派图",
+    "vllm/v1/worker/gpu/model_runner.py",
+    1865,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L1865"
+   ],
+   [
+    "核心",
+    "调用预算管理器",
+    "vllm/v1/worker/gpu/model_runner.py",
+    1422,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L1422"
+   ],
+   [
+    "核心",
+    "按预计产出和成本选预算",
+    "vllm/v1/worker/gpu/spec_decode/adaptive_verification.py",
+    399,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/adaptive_verification.py#L399"
+   ]
+  ]
+ },
+ {
+  "code": "02",
+  "title": "拼出主模型输入",
+  "func": "prepare_inputs",
+  "summary": "锚点 + 获准草稿前缀",
+  "io": "批次预算 + 草稿 ID → input_ids、query 边界、logits 偏移",
+  "body": "锚点是上一轮最后一个已确定的 token。对普通解码请求，若本步获准送验 m 个候选，目标输入就是锚点和这 m 个候选。AV 先在 CPU 压紧批次，再由 NPU 按当前置信度把预算分给各请求。只有前缀能入选。",
+  "changes": [
+   [
+    "base",
+    "compact_batch 给出临时布局。reallocate_drafts 返回设备上最终的 query_start_loc 和 cu_num_logits，随后 combine_sampled_and_draft_tokens 拼装输入。"
+   ],
+   [
+    "adapt",
+    "FIA 仍会校正并补齐最终边界，FA4 可以直接读取设备长度。"
+   ],
+   [
+    "r2",
+    "AV 有效时省去两个随后会被覆盖的 CPU 临时数组上传。请求索引等必要传输仍保留。"
+   ]
+  ],
+  "refs": [
+   [
+    "插件",
+    "准备输入",
+    "vllm_ascend/worker/v2/model_runner.py",
+    996,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L996"
+   ],
+   [
+    "核心",
+    "设备端分配每个请求的名额",
+    "vllm/v1/worker/gpu/spec_decode/adaptive_verification.py",
+    509,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/adaptive_verification.py#L509"
+   ],
+   [
+    "插件",
+    "跳过两次临时上传",
+    "vllm_ascend/worker/v2/model_runner.py",
+    1109,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L1109"
+   ],
+   [
+    "插件",
+    "拼接锚点与草稿 ID",
+    "vllm_ascend/worker/v2/model_runner.py",
+    1206,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L1206"
+   ]
+  ]
+ },
+ {
+  "code": "03",
+  "title": "主模型并行验证",
+  "func": "run_fullgraph",
+  "summary": "一次前向算出各位置分数",
+  "io": "m + 1 个输入位置 → 隐藏状态，供采样与下一轮提案使用",
+  "body": "主模型对这段输入做一次因果前向。锚点对应的输出预测第一个候选，后面的位置依次预测下一个 token。Qwen 混合模型包含普通注意力层和 GDN 线性注意力层，两类层在同一次前向内各自执行。FULL 图命中时回放，其他情况走对应的非整图路径。",
+  "changes": [
+   [
+    "port",
+    "普通注意力可用因果 FA4。GDN 在符合条件的 AV 场景用 D-Cut 更新变长状态。固定 K7 的完整宽度是 8，通常沿用原生递归路径。"
+   ],
+   [
+    "r1",
+    "没有注意力更新任务时直接回放主图。纯投机解码的 GDN 首次构建或布局未命中时，符合条件也能一次刷新多组元数据。"
+   ],
+   [
+    "r2",
+    "D-Cut 混合批次若所有验证行连续在前，用 spec_prefix_tokens 切分 QKV 和门控、分段写回。交错批次仍按索引处理。"
+   ]
+  ],
+  "refs": [
+   [
+    "核心",
+    "整图回放，另见非整图分支",
+    "vllm/v1/worker/gpu/model_runner.py",
+    2127,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L2127"
+   ],
+   [
+    "插件",
+    "主图空任务判断",
+    "vllm_ascend/worker/v2/aclgraph_utils.py",
+    197,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/aclgraph_utils.py#L197"
+   ],
+   [
+    "插件",
+    "FA4 设备端调度",
+    "vllm_ascend/attention/fa4_v1.py",
+    196,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/attention/fa4_v1.py#L196"
+   ],
+   [
+    "插件",
+    "选择递归后端",
+    "vllm_ascend/attention/gdn_attn_builder.py",
+    504,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/attention/gdn_attn_builder.py#L504"
+   ],
+   [
+    "插件",
+    "融合刷新 GDN 元数据",
+    "vllm_ascend/attention/gdn_attn_builder.py",
+    832,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/attention/gdn_attn_builder.py#L832"
+   ],
+   [
+    "插件",
+    "设置连续前缀长度",
+    "vllm_ascend/attention/gdn_attn_builder.py",
+    1360,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/attention/gdn_attn_builder.py#L1360"
+   ],
+   [
+    "插件",
+    "按前缀切分 QKV",
+    "vllm_ascend/attention/gdn.py",
+    696,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/attention/gdn.py#L696"
+   ]
+  ]
+ },
+ {
+  "code": "04",
+  "title": "决定接受前缀",
+  "func": "sample_tokens → sample",
+  "summary": "拒绝采样确定实际输出",
+  "io": "主模型分数 p + 草稿分数 q → 确认的 token 与拒绝数",
+  "body": "主模型隐藏状态经过输出头得到 logits，也就是各 token 的原始分数。标准概率验证逐个检查候选。对候选 y，按 min(1, p(y) / q(y)) 的概率接受，首次拒绝时按归一化的正差分布 max(p − q, 0) 补采一个 token，后缀作废。全部通过时从主模型额外采一个。",
+  "changes": [
+   [
+    "base",
+    "这里以普通逐 token 概率拒绝采样为例。贪心模式比较目标 argmax。完全没有草稿的批次直接走普通采样。两轮优化没有改写这条接受规则。"
+   ],
+   [
+    "base",
+    "AV 只决定给主模型看几个。最终接受几个由此处决定。草稿缓存里的分数要和当时采样用的分数匹配。"
+   ]
+  ],
+  "refs": [
+   [
+    "插件",
+    "Ascend 进入 sample_tokens",
+    "vllm_ascend/worker/v2/model_runner.py",
+    416,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L416"
+   ],
+   [
+    "核心",
+    "调用 sample",
+    "vllm/v1/worker/gpu/model_runner.py",
+    2267,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L2267"
+   ],
+   [
+    "插件",
+    "普通路径委托上游",
+    "vllm_ascend/worker/v2/model_runner.py",
+    1332,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L1332"
+   ],
+   [
+    "核心",
+    "普通采样与拒绝采样分支",
+    "vllm/v1/worker/gpu/model_runner.py",
+    1748,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L1748"
+   ],
+   [
+    "核心",
+    "处理 logits 后进行验证",
+    "vllm/v1/worker/gpu/spec_decode/rejection_sampler.py",
+    260,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py#L260"
+   ],
+   [
+    "插件",
+    "绑定 NPU 拒绝采样实现",
+    "vllm_ascend/patch/worker/patch_triton.py",
+    141,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/patch/worker/patch_triton.py#L141"
+   ],
+   [
+    "插件",
+    "NPU rejection_sample",
+    "vllm_ascend/worker/v2/spec_decode/rejection_sampler_utils.py",
+    308,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/rejection_sampler_utils.py#L308"
+   ]
+  ]
+ },
+ {
+  "code": "05",
+  "title": "更新请求状态",
+  "func": "postprocess_sampled",
+  "summary": "提交输出并修正有效长度",
+  "io": "num_sampled、num_rejected → 最后一个 token 和有效上下文",
+  "body": "假设送验 4 个，只接受前 2 个。本步新输出是 2 个接受的草稿和 1 个补采 token。主模型已计算过的无效后缀不能留在下轮有效长度里。最后一个新 token 成为下一轮的锚点。",
+  "changes": [
+   [
+    "base",
+    "先准备异步输出，再更新请求历史、已计算长度和模型状态。图中按逻辑依赖排列，客户端实际收包时间由异步发送决定。"
+   ],
+   [
+    "adapt",
+    "GDN 读取上轮已接受状态时，不能用本轮裁剪后的长度截断它。即使本轮获准 0 个草稿，也要保留上轮的正确偏移。"
+   ],
+   [
+    "r2",
+    "草稿模式 2 下默认允许跳过精确长度的 CPU 快照。Runner 核对实际后端、并行和卸载条件后，才能同时省去设备回传和后续等待。"
+   ]
+  ],
+  "refs": [
+   [
+    "核心",
+    "先更新状态，随后提案",
+    "vllm/v1/worker/gpu/model_runner.py",
+    2350,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L2350"
+   ],
+   [
+    "插件",
+    "NPU 状态处理",
+    "vllm_ascend/worker/v2/model_runner.py",
+    1608,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L1608"
+   ],
+   [
+    "核心",
+    "写入请求历史和状态",
+    "vllm/v1/worker/gpu/model_runner.py",
+    1782,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L1782"
+   ],
+   [
+    "插件",
+    "保留跨轮状态偏移",
+    "vllm_ascend/worker/v2/model_states/mamba_hybrid.py",
+    518,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_states/mamba_hybrid.py#L518"
+   ],
+   [
+    "插件",
+    "检查快照条件",
+    "vllm_ascend/worker/v2/model_runner.py",
+    1464,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L1464"
+   ],
+   [
+    "插件",
+    "控制长度复制与等待",
+    "vllm_ascend/worker/v2/model_runner.py",
+    1644,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/model_runner.py#L1644"
+   ]
+  ]
+ },
+ {
+  "code": "06",
+  "title": "准备下一轮草稿",
+  "func": "propose",
+  "summary": "用主模型隐藏状态更新草稿 KV",
+  "io": "隐藏状态 + 锚点 + 拒绝数 → 草稿上下文和查询输入",
+  "body": "核心的 sample_tokens 在状态更新后调用 AscendDSparkSpeculator.propose。它把实际样本数、拒绝数、主模型隐藏状态和最新 token 交给上游。DSpark 继承 DFlash 的提案框架，所以顺着 super() 会读到 dflash/speculator.py。",
+  "changes": [
+   [
+    "base",
+    "prepare_dflash_inputs 准备位置、页表槽位和采样索引。草稿侧使用主模型的隐藏状态投影出自己的上下文 K/V。若本步无需提案，可以只更新上下文。"
+   ],
+   [
+    "port",
+    "独立 ModelSlim W8A8 草稿在各层都满足动态量化要求时合并上下文 K/V 投影。混合量化沿用原来的投影路径。"
+   ],
+   [
+    "adapt",
+    "目标与草稿分开构造注意力元数据。真实提案、录图、性能探测和空批次有不同条件。"
+   ]
+  ],
+  "refs": [
+   [
+    "核心",
+    "把已更新的状态交给草稿器",
+    "vllm/v1/worker/gpu/model_runner.py",
+    2368,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L2368"
+   ],
+   [
+    "插件",
+    "AscendDSparkSpeculator.propose",
+    "vllm_ascend/worker/v2/spec_decode/dspark/speculator.py",
+    491,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py#L491"
+   ],
+   [
+    "核心",
+    "继承的 DFlashSpeculator.propose",
+    "vllm/v1/worker/gpu/spec_decode/dflash/speculator.py",
+    459,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py#L459"
+   ],
+   [
+    "核心",
+    "准备草稿查询块",
+    "vllm/v1/worker/gpu/spec_decode/dflash/speculator.py",
+    920,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py#L920"
+   ],
+   [
+    "插件",
+    "上下文 K/V 投影",
+    "vllm_ascend/patch/worker/patch_qwen3_dflash.py",
+    92,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/patch/worker/patch_qwen3_dflash.py#L92"
+   ],
+   [
+    "插件",
+    "预计算并写入草稿 KV",
+    "vllm_ascend/patch/worker/patch_qwen3_dflash.py",
+    127,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/patch/worker/patch_qwen3_dflash.py#L127"
+   ]
+  ]
+ },
+ {
+  "code": "07",
+  "title": "并行计算草稿",
+  "func": "_generate_draft",
+  "summary": "草稿主干一次算完 K 个位置",
+  "io": "上下文 KV + 查询块 → K 组隐藏状态与基础 logits",
+  "body": "DSpark 的大部分草稿计算可以并行。一次主干前向给出 K 个预测位置的隐藏状态，再批量算出基础 logits。K7 不代表执行 7 次草稿主干。sample_from_anchor 为真时，7 个查询位置由 1 个锚点和 6 个占位组成，另一种权重布局使用 1 + 7 个查询位置。",
+  "changes": [
+   [
+    "base",
+    "DFlash 的通用提案逻辑会调用 DSpark 覆写的 _generate_draft。FULL 草稿图覆盖并行主干和后面的顺序采样。"
+   ],
+   [
+    "port",
+    "并行草稿可用非因果 FA4 或 FIA Sink。混合 KV 缓存按物理跨度换算 FA4 页号。"
+   ],
+   [
+    "r1",
+    "已捕获、全 FA4、无更新任务的 FULL 图可复用设备元数据。真实提案省去冗余构建，但每次回放前仍刷新一次内核页表。"
+   ]
+  ],
+  "refs": [
+   [
+    "核心",
+    "决定草稿查询宽度",
+    "vllm/v1/worker/gpu/spec_decode/dspark/speculator.py",
+    62,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py#L62"
+   ],
+   [
+    "核心",
+    "回放或直接生成",
+    "vllm/v1/worker/gpu/spec_decode/dflash/speculator.py",
+    646,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py#L646"
+   ],
+   [
+    "核心",
+    "DSpark 并行主干入口",
+    "vllm/v1/worker/gpu/spec_decode/dspark/speculator.py",
+    467,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py#L467"
+   ],
+   [
+    "插件",
+    "真实提案跳过冗余构建",
+    "vllm_ascend/worker/v2/spec_decode/dspark/speculator.py",
+    386,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py#L386"
+   ],
+   [
+    "插件",
+    "草稿图条件与页表刷新",
+    "vllm_ascend/worker/v2/spec_decode/dflash/aclgraph.py",
+    101,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/dflash/aclgraph.py#L101"
+   ],
+   [
+    "插件",
+    "带跨度 KV 页表映射",
+    "vllm_ascend/attention/fa4_v1.py",
+    109,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/attention/fa4_v1.py#L109"
+   ]
+  ]
+ },
+ {
+  "code": "08",
+  "title": "逐个采样草稿",
+  "func": "_sample_markov_chain",
+  "summary": "用前一个 token 修正当前分数",
+  "io": "基础 logits + 上一个 token → 候选 ID、草稿分数缓存、置信度",
+  "body": "并行得到的是基础分数。第 1 个候选根据锚点生成偏置并采样，第 2 个根据第 1 个候选修正，以此类推。顺序依赖在轻量 Markov 头里。主模型下一步验证要用到草稿当时的分数，因此这里还会写缓存。",
+  "changes": [
+   [
+    "port",
+    "缩词表路径按 d2t 将分数展开到目标词表。不能把草稿词表第 i 行直接当作目标 ID。"
+   ],
+   [
+    "r1",
+    "符合条件的全词表路径在两段 categorical 内核加载时直接加偏置。仍用 FP32 相加，舍入回原 logits 类型后再用于缓存和温度缩放。原有随机数规则不变。"
+   ],
+   [
+    "base",
+    "上游要先允许延迟加偏置，Ascend 再检查布局和缓存别名。广播或不兼容输入走原路径。每个位置各省 3 次独立 Cast 和 1 次 Add，不代表省去数学上的舍入。"
+   ]
+  ],
+  "refs": [
+   [
+    "核心",
+    "上游融合条件",
+    "vllm/v1/worker/gpu/spec_decode/dspark/speculator.py",
+    111,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py#L111"
+   ],
+   [
+    "核心",
+    "逐个生成 Markov 候选",
+    "vllm/v1/worker/gpu/spec_decode/dspark/speculator.py",
+    295,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py#L295"
+   ],
+   [
+    "插件",
+    "全词表与缩词表分支",
+    "vllm_ascend/worker/v2/spec_decode/dspark/speculator.py",
+    134,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py#L134"
+   ],
+   [
+    "插件",
+    "缩词表有界展开",
+    "vllm_ascend/ops/triton/spec_decode/expand_draft_logits.py",
+    97,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/ops/triton/spec_decode/expand_draft_logits.py#L97"
+   ],
+   [
+    "插件",
+    "gumbel_sample 绑定至 categorical_sample",
+    "vllm_ascend/patch/worker/patch_triton.py",
+    147,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/patch/worker/patch_triton.py#L147"
+   ],
+   [
+    "插件",
+    "偏置相加与舍入",
+    "vllm_ascend/ops/triton/sample/categorical_sample.py",
+    30,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/ops/triton/sample/categorical_sample.py#L30"
+   ],
+   [
+    "插件",
+    "融合输入检查",
+    "vllm_ascend/ops/triton/sample/categorical_sample.py",
+    445,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/ops/triton/sample/categorical_sample.py#L445"
+   ]
+  ]
+ },
+ {
+  "code": "09",
+  "title": "保存提案并回到开头",
+  "func": "record_confidences",
+  "summary": "下轮才验证这批新候选",
+  "io": "draft_tokens、draft_logits、可选置信度 → 下一步 01",
+  "body": "新候选写入 req_states.draft_tokens。它们还没有被主模型接受，不会直接送到用户。下一步调度后，Runner 取回这些候选和上一轮末尾 token，再走一次 01 到 05。遇到停止条件时，请求结束。",
+  "changes": [
+   [
+    "base",
+    "开启 AV 时，设备端保留最新置信度用于分配各请求名额，CPU 通过异步双缓冲读取较早的置信度估算整批预算。"
+   ],
+   [
+    "port",
+    "Ascend 包装层将非有限置信度修复为 1，支持可选跨 TP 广播，并汇总 scheduled_drafts、admitted、trimmed_steps 等指标。"
+   ],
+   [
+    "adapt",
+    "置信度用于决定送验预算，接受判定仍在 04。关闭 AV 时保留草稿 ID 和分数缓存，跳过 AV 置信度记录。"
+   ]
+  ],
+  "refs": [
+   [
+    "核心",
+    "发布新草稿和置信度",
+    "vllm/v1/worker/gpu/model_runner.py",
+    2390,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/model_runner.py#L2390"
+   ],
+   [
+    "插件",
+    "置信度修复与可选广播",
+    "vllm_ascend/worker/v2/spec_decode/dspark/adaptive_verification.py",
+    64,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/dspark/adaptive_verification.py#L64"
+   ],
+   [
+    "核心",
+    "上游异步双缓冲",
+    "vllm/v1/worker/gpu/spec_decode/adaptive_verification.py",
+    373,
+    "https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/v1/worker/gpu/spec_decode/adaptive_verification.py#L373"
+   ],
+   [
+    "插件",
+    "AV 实际裁剪日志",
+    "vllm_ascend/worker/v2/spec_decode/dspark/av_log.py",
+    135,
+    "https://github.com/fg11991/vllm-ascend/blob/4aad36a5b2741156e7c94b61de9947d11d0c646e/vllm_ascend/worker/v2/spec_decode/dspark/av_log.py#L135"
+   ]
+  ]
+ }
+];
+const $=s=>document.getElementById(s);
+const labels={base:'034 原有',port:'030 迁入',adapt:'034 适配',r1:'第一轮',r2:'第二轮'};
+let active=3, filter='all';
+const tags=n=>[...new Set(n.changes.map(x=>x[0]))].map(k=>'<span class="tag '+k+'">'+labels[k]+'</span>').join('');
+function detail(n){
+  return '<h2>'+n.code+'　'+n.title+'</h2><div class="fn">'+n.func+'</div><div class="io">'+n.io+'</div><p>'+n.body+'</p>'+
+    n.changes.map(([k,msg])=>'<div class="change"><span class="tag '+k+'">'+labels[k]+'</span><span>'+msg+'</span></div>').join('')+
+    '<h3>源码入口</h3><div class="refs">'+n.refs.map(([repo,text,path,line,url])=>'<a target="_blank" rel="noopener noreferrer" href="'+url+'"><span>'+repo+'</span>'+text+' ↗<small>'+path+'#L'+line+'</small></a>').join('')+'</div>';
+}
+const buttons=nodes.map((n,i)=>{
+ const btn=document.createElement('button'); btn.className='node';btn.id='n'+n.code;
+ btn.innerHTML='<span class="head"><span class="seq">'+n.code+'</span>'+n.title+'</span><span class="fn">'+n.func+'</span><span class="what">'+n.summary+'</span><span class="tags">'+tags(n)+'</span>';
+ btn.onclick=()=>{if(!fits(i))setFilter('all');pick(i,true)};
+ $(i<3?'setup':'cycle').append(btn);return btn;
+});
+$('printNodes').innerHTML=nodes.map(n=>'<section class="entry">'+detail(n)+'</section>').join('');
+const fits=i=>filter==='all'||nodes[i].changes.some(c=>c[0]===filter);
+function pick(i,scroll=false){
+ active=i;buttons.forEach((b,j)=>b.setAttribute('aria-pressed',j===i));
+ $('inspect').innerHTML=detail(nodes[i]);$('count').textContent=i<3?'启动 / '+nodes[i].code:'解码 / '+nodes[i].code;
+ $('panel').scrollTop=0;
+ if(scroll){if(innerWidth<1160)$('panel').scrollIntoView({block:'start'});else buttons[i].scrollIntoView({block:'nearest'});}
+}
+function setFilter(k){
+ filter=k;
+ for(const btn of $('filters').children)btn.setAttribute('aria-pressed',btn.dataset.key===k);
+ buttons.forEach((btn,i)=>{btn.dataset.match=k==='all'?'none':String(fits(i));btn.style.setProperty('--focus',getComputedStyle(document.querySelector('#filters [aria-pressed=true]')).backgroundColor)});
+ if(!fits(active))pick(nodes.findIndex((n,i)=>fits(i)));
+ $('hint').textContent=k==='all'?'点节点看源码，按 ← → 切换步骤':'高亮 '+buttons.filter((b,i)=>fits(i)).length+' 个相关节点，箭头切换高亮项';
+}
+Object.entries({all:'全部节点',...labels}).forEach(([k,label])=>{
+ const btn=document.createElement('button');btn.textContent=label;btn.className=k;btn.dataset.key=k;btn.onclick=()=>setFilter(k);$('filters').append(btn);
+});
+function shift(step){
+ let i=active;
+ do{
+   i=step===1 && i===nodes.length-1 && filter==='all'?3:(i+step+nodes.length)%nodes.length;
+ }while(!fits(i));
+ pick(i);if(innerWidth>=1160)buttons[i].scrollIntoView({block:'nearest'});
+}
+$('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);
+$('locate').onclick=()=>buttons[active].scrollIntoView({block:'center'});
+document.addEventListener('keydown',e=>{
+ if(e.target.matches('input,select')||e.altKey||e.metaKey||e.ctrlKey)return;
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();shift(e.key==='ArrowLeft'?-1:1);if(e.target.classList.contains('node'))buttons[active].focus({preventScroll:true})}
+});
+const rows=[
+ ['port','从 030 迁入',['A','B','C','03','06','08'],'为独立草稿补齐缩词表和 W8A8，加入 FA4、FIA Sink、变长状态算子与 AV 置信度处理。','支持固定验证和自适应验证。MRV1、旧 AV 工厂和重复的 top-k/top-p 实现未迁入。'],
+ ['adapt','接入 034',['A','B','C','02','05'],'复用 MRV2 工厂和原生预算管理，分开主模型、草稿的元数据，处理跨轮状态和图捕获流。','已迁入的功能可以沿用 034 的调度与缓存机制。没有为每种配置另写一套 Runner。'],
+ ['r1','第一轮优化',['03','07','08'],'减少空图更新和跨流等待，将 Markov 偏置并入采样内核，扩展 GDN 纯解码元数据融合。','固定 K7，AV 关闭。P50 TPOT 从 42.910 降至 36.097 ms/token，降低 15.88%。'],
+ ['r2','第二轮优化',['02','03','05'],'跳过两份临时布局上传，有条件地省去长度回传和等待，用连续切片处理验证在前的 D-Cut 混合批次。','两版均开启 AV。P50 TPOT 从 40.29 降至 36.19 ms/token，降低 10.17%。12 对中 11 对更快。'],
+ ['base','FA4 独立修复',['03','07'],'外部 FA4 的 split-KV 在最后一块结束后漏掉退出判断。B4 快照只有 8 条请求，旧分块却从核 11 起分配第 8 行及以后的任务。','B3 复现中，修复后仅核 0–10 工作，最大请求行号恢复到 7。切换本分支不会自动替换外部算子。']
+];
+rows.forEach(([kind,label,codes,why,result])=>{
+ const row=document.createElement('div');row.className='row';
+ row.innerHTML='<div><h3>'+label+'</h3>'+codes.map(c=>'<button data-code="'+c+'" aria-label="定位到节点 '+c+'">'+c+' ↗</button>').join('')+'</div><p>'+why+'</p><p>'+result+'</p>';
+ row.querySelectorAll('button').forEach(b=>b.onclick=()=>{setFilter('all');pick(nodes.findIndex(n=>n.code===b.dataset.code));buttons[active].scrollIntoView({block:'center'});buttons[active].focus({preventScroll:true})});
+ $('rows').append(row);
+});
+const tile=(text,cls='')=>'<span class="tok '+cls+'">'+text+'</span>';
+function simulate(){
+ let fixed=$('mode').value==='fixed';$('admit').disabled=fixed;
+ if(fixed)$('admit').value=7;
+ let m=+$('admit').value;$('accept').max=m;
+ let a=Math.min(+$('accept').value,m);$('accept').value=a;
+ $('mv').textContent=m+' / 7';$('av').textContent=a+' / '+m;
+ const seq=(k,style)=>Array.from({length:k},(_,i)=>tile('d'+(i+1),style(i))).join('');
+ $('draft').innerHTML=seq(7,i=>i<m?'':'no');
+ $('input').innerHTML=tile('x','anchor')+seq(m,()=> '');
+ $('verify').innerHTML=m?seq(m,i=>i<a?'ok':i===a?'reject':'no'):'没有草稿参与，直接从目标分布采样';
+ $('output').innerHTML=seq(a,()=> 'ok')+tile('y','extra');
+ const how=m===0?'AV 没有送验候选，主模型只处理锚点 x。':a===m?'本次送验的草稿全部通过，主模型再采一个额外 token y。':'第 '+(a+1)+' 个候选首次被拒，后续候选作废。从修正分布采出 y。';
+ $('story').textContent='x 已在上一轮输出。'+how+' 新 token y 成为下一轮锚点。';
+ $('flowout').textContent='提案 7 个 → 送验 '+m+' 个 → 主模型计算 '+(m+1)+' 个位置 → 接受 '+a+' 个草稿 → 新输出 '+(a+1)+' 个 token';
+}
+['admit','accept','mode'].forEach(k=>$(k).oninput=simulate);
+$('reset').onclick=()=>{$('mode').value='av';$('admit').value=4;$('accept').max=4;$('accept').value=2;simulate()};
+$('print').onclick=()=>window.print();
+let opened=[];window.onbeforeprint=()=>{opened=[...document.querySelectorAll('details:not([open])')];opened.forEach(x=>x.open=true)};window.onafterprint=()=>opened.forEach(x=>x.open=false);
+setFilter('all');pick(3);simulate();
+</script>
+</body>
+</html>

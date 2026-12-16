@@ -2,7 +2,7 @@
 
 Live doc: <https://docs.vllm.ai/projects/ascend>
 
-[DSpark 034 迁移与 TPOT 优化交接 · 固定 K 和 AV](../adaptation_docs/2026-12-16_DSpark034迁移与TPOT优化交接.md) · [离线 HTML（下载后打开）](../adaptation_docs/2026-12-16_DSpark034迁移与TPOT优化交接.html)
+[DSpark 034 迁移与 TPOT 优化交接 · 固定 K 和 AV](../adaptation_docs/2026-12-16_DSpark034迁移与TPOT优化交接.md) · [离线 HTML（下载后打开）](../adaptation_docs/2026-12-16_DSpark034迁移与TPOT优化交接.html) · [投机推理代码流程图](../adaptation_docs/2026-12-16_DSpark投机推理代码流程图.html)
 
 [中文 Wiki · DSpark 从 0.30 迁移到 0.34、TPOT 优化与 FA4 越界修复](2026-12-14_DSpark迁移与TPOT优化.md)
 
