@@ -56,7 +56,19 @@ th:first-child{width:17%}
 #port td:nth-child(2){color:var(--teal);font-weight:600}
 #adapt th:nth-child(1){width:11%}
 #adapt th:nth-child(2),#runtime th:first-child{width:30%}
-#runtime th:nth-child(2){width:10%}
+#runtime .matrix:first-of-type th:nth-child(2){width:29%}
+#runtime .matrix:nth-of-type(2) th:nth-child(2){width:12%}
+#fault th:first-child{width:24%}
+#fault th:nth-child(2){width:41%}
+.map{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:5px}
+.map div{text-align:center;background:#deefe9;color:var(--teal);border-radius:6px;padding:6px 0}
+.map small,.map b{display:block}
+.map b{font:600 14px/1.75 var(--mono)}
+.map div:nth-child(n+12){background:#ffe5d6;color:#893808}
+.map.fixed div:nth-child(n+12){background:#e4eaf1;color:#506176}
+@media(max-width:950px){.map{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media(max-width:480px){.map b{font-size:12px}.track div{font-size:13px}}
+
 #perf .matrix:last-of-type td:last-child{color:var(--teal);font-weight:bold}
 :is(#perf,#results) table:has(th:nth-child(4)) :is(th,td){padding:11px 8px}
 .filter{display:flex;gap:12px;align-items:center;font-size:14px}
@@ -130,7 +142,7 @@ section{margin-top:20px;padding-top:18px}
 #results table td:nth-child(4){font-weight:650;color:var(--teal)}
 .detail{font-size:14px;border-top:1px solid var(--rule);padding-top:12px}
 .detail.warning{color:#8c4105;font-weight:600}
-#av th:first-child{width:25%}
+#av>.matrix th:first-child{width:25%}
 @media(max-height:690px){aside{position:relative}}
 @media screen and (max-width:720px){.track small{font-size:11px}}
 </style>
@@ -145,12 +157,12 @@ section{margin-top:20px;padding-top:18px}
 <a href="#versions">版本与比较范围</a>
 <a href="#port">030 迁入清单</a>
 <a href="#excluded">没有迁入的内容</a>
-<a href="#adapt">034 额外适配</a>
-<a href="#runtime">如何判断实际执行路径</a>
-<a href="#perf">第一轮 · 固定 K7 验证</a>
-<a href="#av">第二轮 · AV 的两项优化</a>
-<a href="#results">AV 性能与验证</a>
-<a href="#next">优化接手顺序</a>
+<a href="#adapt">034 额外适配解决了什么</a>
+<a href="#runtime">从 export 到实际执行路径</a>
+<a href="#perf">第一轮优化 · 固定 K7</a>
+<a href="#av">第二轮优化 · AV</a>
+<a href="#fault">FA4 访存越界复盘</a>
+<a href="#next">验证依据与代码复查</a>
 </nav>
 <button id="print" type="button" onclick="window.print()">打印 / 保存 PDF</button>
 </aside>
@@ -163,12 +175,13 @@ section{margin-top:20px;padding-top:18px}
 <li><strong>固定 K7</strong> 每个请求最多验证 7 个草稿加 1 个主模型位置。第一轮减少图回放等待、融合 Markov 采样、加快 Gated DeltaNet（GDN）元数据刷新。2048 输入、并发 8 的 P50 TPOT 从 42.910 降到 36.097 ms/token，下降 <strong>15.88%</strong>。</li>
 <li><strong>开启 AV</strong> 后，各请求实际送验的草稿数会变化。第二轮省去多余的长度同步和临时上传，改用连续切片处理符合条件的 GDN 混合批次。同负载下，两版都开 AV，P50 从 40.29 降到 36.19 ms/token，下降 <strong>10.17%</strong>。</li>
 </ul>
-<p>两轮分别衡量各自代码改动的收益。<strong>降幅不能相加，也不能用 36.097 和 36.19 判断开关 AV 的收益。</strong> 要回答是否值得开 AV，需在同一提交、同一 FA4 二进制和相同权重下只改变 AV 开关。</p>
+<p>两轮分别衡量各自代码改动的收益。<strong>降幅不能相加，也不能用 36.097 和 36.19 判断开关 AV 的收益。</strong> 第一轮的对照是移植完成版，第二轮的对照已经包含第一轮优化。</p>
+<p>另有一次多并发崩溃定位到 <strong>FA4 的 split-KV 分块越界</strong>。修复在外部算子里，仅拉取本分支不会更新运行中的 FA4。文末单独复盘了 B4 现场和 B3 验证。</p>
 <div class="track" aria-label="迁移及优化过程">
 <div>034 社区起点<b></b><small>f76408ca5</small></div>
 <div>030 移植完成<b></b><small>034_dspark_dev</small></div>
-<div>第一轮 · 固定 K<b></b><small>a6c6cb65e</small></div>
-<div>第二轮 · AV<b></b><small>15adb7a9c</small></div>
+<div>第一轮优化 · 固定 K<b></b><small>a6c6cb65e</small></div>
+<div>第二轮优化 · AV<b></b><small>15adb7a9c</small></div>
 </div>
 </header>
 <section id="versions"><h2>版本与比较范围</h2>
@@ -295,58 +308,94 @@ section{margin-top:20px;padding-top:18px}
 <li><strong>其他修复分支</strong>的 categorical 尾块兜底改动（<code>34626c160</code>）未合入。本文快照提供的 split-KV 补丁属于外部 FA4，两者要分开核对。</li>
 </ul>
 </section>
-<section id="adapt"><h2>034 额外适配</h2>
-<p>沿一轮解码排查时，先看权重和提案，再看主模型验证，最后看状态回写。以下路径均相对仓库根目录。</p>
+<section id="adapt"><h2>034 额外适配解决了什么</h2>
+<p>迁入清单回答“从 030 带来了哪些能力”。这里回答“为什么把文件复制过来还跑不对”。034 已经负责调度、分配缓存、选择图和分配验证预算。我们要把迁入的算子和草稿模型接到这些接口上，让各模块对同一批 token 的位置、长度和状态有一致的理解。</p>
+<h3>例子一，同一批请求有两套长度</h3>
+<p>假设草稿一次为请求 A、B 各提 7 个候选。AV 根据置信度让主模型只验证 A 的 2 个和 B 的 5 个候选。每个请求还要保留 1 个主模型位置，所以主模型实际处理 3 和 6 个位置。草稿侧仍按自己的提案宽度执行。</p>
+<p>如果主模型用 3 和 6 去构建草稿层的注意力元数据，草稿层就会拿到错误的请求边界。我们在 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/model_runner.py" target="_blank" rel="noopener noreferrer">worker/v2/model_runner.py</a> 里让主模型跳过由草稿模块独立管理的 FA4/FIA Sink 层组，同时保留缓存组编号。这样两边可以各用自己的长度，仍能找到正确的 KV 页表。</p>
+<h3>例子二，本轮验证长度不能决定上轮状态</h3>
+<p>上轮接受了 4 个位置，本轮 AV 将草稿裁至 0。请求仍有 1 个主模型位置要算，但起点是上轮第 4 个已接受位置对应的状态。若把上轮偏移截成 1，就会读错状态。034 的 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/model_states/mamba_hybrid.py" target="_blank" rel="noopener noreferrer">mamba_hybrid.py</a> 已保留这个偏移。我们让 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/gdn_attn_builder.py" target="_blank" rel="noopener noreferrer">GDN 元数据构建器</a> 和 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/gdn.py" target="_blank" rel="noopener noreferrer">GDN 前向</a> 沿用它。固定 K 批次若出现短行，也会回到支持变长的卷积和递归计算路径。</p>
+<h3>其余接口变化</h3>
 <div class="matrix"><table>
 <thead>
 <tr>
 <th>阶段</th>
-<th>034 需要解决的问题</th>
-<th>实现与边界</th>
+<th>直接沿用旧逻辑会遇到什么</th>
+<th>034 的处理</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td data-label="阶段">构建</td>
-<td data-label="034 需要解决的问题">三个自定义算子需同时被 ACLNN、Torch 和 Meta 识别</td>
-<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/CMakeLists.txt" target="_blank" rel="noopener noreferrer">CMakeLists.txt</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/csrc/build_aclnn.sh" target="_blank" rel="noopener noreferrer">csrc/build_aclnn.sh</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/csrc/torch_binding.cpp" target="_blank" rel="noopener noreferrer">Torch 注册</a>和 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/csrc/torch_binding_meta.cpp" target="_blank" rel="noopener noreferrer">Meta 注册</a>覆盖 910B、910_93、950，保留 310P 原路径。仅更新 Python 不会生成算子</td>
+<td data-label="阶段">算子构建</td>
+<td data-label="直接沿用旧逻辑会遇到什么">只复制 Python 代码，运行时仍找不到三个自定义算子</td>
+<td data-label="034 的处理">通过 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/CMakeLists.txt" target="_blank" rel="noopener noreferrer">CMake</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/csrc/build_aclnn.sh" target="_blank" rel="noopener noreferrer">ACLNN 构建</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/csrc/torch_binding.cpp" target="_blank" rel="noopener noreferrer">Torch 注册</a>和 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/csrc/torch_binding_meta.cpp" target="_blank" rel="noopener noreferrer">Meta 注册</a>接入 910B、910_93、950。310P 保持原路径</td>
 </tr>
 <tr>
-<td data-label="阶段">加载</td>
-<td data-label="034 需要解决的问题">全零偏移有可能是合法映射，需要区分缺权重</td>
-<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/models/qwen3_dspark.py" target="_blank" rel="noopener noreferrer">models/qwen3_dspark.py</a>记录 checkpoint 是否含 d2t、head 和 embedding。扩展输入词表必须带 embedding。量化目标 head 不能用来直接派生缩词表 head</td>
+<td data-label="阶段">权重加载</td>
+<td data-label="直接沿用旧逻辑会遇到什么">缩词表映射全零可能合法，也可能是权重缺失后留下的初始值</td>
+<td data-label="034 的处理"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/models/qwen3_dspark.py" target="_blank" rel="noopener noreferrer">Qwen3 加载器</a>记录权重文件中是否真的有 d2t 和 LM head。保留独立输出头，缺失时才从未量化的目标头按映射选行</td>
 </tr>
 <tr>
-<td data-label="阶段">提案</td>
-<td data-label="034 需要解决的问题">草稿组和主模型的 query 宽度不同</td>
-<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/model_runner.py" target="_blank" rel="noopener noreferrer">worker/v2/model_runner.py</a>跳过独立构建的纯草稿 FA4/FIA Sink 组，保留外层缓存组编号。并行能力改读 <code>speculator_config.parallel_drafting</code>。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py" target="_blank" rel="noopener noreferrer">DSpark 提案</a>遇到 row mapping、水印、显式 bias 等条件时沿用上游采样</td>
+<td data-label="阶段">后端选择</td>
+<td data-label="直接沿用旧逻辑会遇到什么">旧位置读不到并行草稿能力，且 034 的 LM head TP 默认值 1 容易被误判为已切分</td>
+<td data-label="034 的处理"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/fa4_v1.py" target="_blank" rel="noopener noreferrer">FA4</a> 和 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/fia_sink_v1.py" target="_blank" rel="noopener noreferrer">FIA Sink</a> 改读 <code>speculator_config.parallel_drafting</code>。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/platform.py" target="_blank" rel="noopener noreferrer">平台选择逻辑</a>仅在 LM head TP 大于 1 时视为切分</td>
 </tr>
 <tr>
-<td data-label="阶段">录图</td>
-<td data-label="034 需要解决的问题">034 缓存的 CUDA stream 可能偏离真实 NPU 捕获流</td>
-<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/utils.py" target="_blank" rel="noopener noreferrer">worker/v2/utils.py</a>在捕获上下文内绑定 <code>cudagraph_utils.current_stream</code>，退出时恢复。沿用原生变长图和 Triton 分配器</td>
+<td data-label="阶段">图捕获</td>
+<td data-label="直接沿用旧逻辑会遇到什么">上游缓存的 CUDA 流可能与实际 NPU 捕获流不同</td>
+<td data-label="034 的处理"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/utils.py" target="_blank" rel="noopener noreferrer">worker/v2/utils.py</a>在捕获时使用当前 NPU 流，退出时恢复上游的流查询函数</td>
 </tr>
 <tr>
-<td data-label="阶段">预算</td>
-<td data-label="034 需要解决的问题">新版工厂要校验 backend、图能力与 batch sharder</td>
-<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/patch/worker/patch_model_runner.py" target="_blank" rel="noopener noreferrer">patch/worker/patch_model_runner.py</a>先调用上游工厂，再按条件包装返回值。保持上游缓冲及返回结构。AV 裁剪的是送给主模型的候选后缀，草稿仍计算 K 个位置</td>
+<td data-label="阶段">AV 预算</td>
+<td data-label="直接沿用旧逻辑会遇到什么">旧版直接替换管理器会绕开 034 对后端、图能力和批次分片的检查</td>
+<td data-label="034 的处理"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/patch/worker/patch_model_runner.py" target="_blank" rel="noopener noreferrer">patch_model_runner.py</a>先让 034 创建管理器，再增加置信度修复和日志。预算仍由上游分配</td>
 </tr>
 <tr>
-<td data-label="阶段">验证</td>
-<td data-label="034 需要解决的问题">满批 FIA 可额外插入一行 padding，纯 FA4 不需要这行</td>
-<td data-label="实现与边界"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/input_batch.py" target="_blank" rel="noopener noreferrer">worker/v2/input_batch.py</a>给设备与 CPU 长度各留一行。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/attention_v1.py" target="_blank" rel="noopener noreferrer">attention/attention_v1.py</a>拆出长度选择、mask 和 FIA 输入构造，FA4 可直接使用设备边界</td>
-</tr>
-<tr>
-<td data-label="阶段">状态</td>
-<td data-label="034 需要解决的问题">上轮接受的位置可能大于本轮 query 长度</td>
-<td data-label="实现与边界">沿用 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/model_states/mamba_hybrid.py" target="_blank" rel="noopener noreferrer">mamba_hybrid.py</a>的跨轮状态。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/gdn_attn_builder.py" target="_blank" rel="noopener noreferrer">GDN builder</a>发现固定 K 批次有短行时改走变长卷积和上游递归路径。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/gdn.py" target="_blank" rel="noopener noreferrer">gdn.py</a>按描述符调算子</td>
+<td data-label="阶段">满批补齐</td>
+<td data-label="直接沿用旧逻辑会遇到什么">FIA 可能再加 1 行占位请求，长度数组只按最大请求数分配就不够</td>
+<td data-label="034 的处理"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/input_batch.py" target="_blank" rel="noopener noreferrer">input_batch.py</a>给 CPU 和设备各多留一行。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/attention_v1.py" target="_blank" rel="noopener noreferrer">attention_v1.py</a>分离 FIA 补齐逻辑，纯 FA4 使用设备上的边界</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>回归样例</strong>　上轮接受 4 个位置，本轮 AV 将草稿裁至 0。该请求仍要验证 1 个主模型位置，读取上轮第 4 个已接受位置对应的状态。把上轮偏移截成 1 会读错状态。再把批次从满批缩小，检查失效行没有写入其他请求的 KV 或 GDN 状态。</p>
 </section>
-<section id="runtime"><h2>如何判断实际执行路径</h2>
-<p>FA4 需要 worker 中的 <code>flash_attn_npu_4</code> 提供 <code>get_scheduler_metadata</code> 和 <code>flash_attn_varlen_func</code>。FIA Sink 依赖 <code>omni_custom_ops</code>。先核对 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/envs.py" target="_blank" rel="noopener noreferrer">envs.py</a> 的默认值，再看 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/platform.py" target="_blank" rel="noopener noreferrer">platform.py</a> 的选择结果。下表省略统一前缀 <code>VLLM_ASCEND_</code>。</p>
+<section id="runtime"><h2>从 export 到实际执行路径</h2>
+<p><strong><code>export</code> 表达启动时的选择，运行时还要看模型、启动参数和这一批请求。</strong> 例如“选了 FA4”“启用了 AV”“本步真的裁剪了草稿”“GDN 用了连续切片”是四个不同的判断。</p>
+<h3>同一组环境变量，三种执行结果</h3>
+<p>下面是本分支测试 Qwen3.8-27B 时用到的注意力设置。第一行请求草稿使用非因果 FA4，第二行请求主模型使用因果 FA4。第三行取消手动覆盖，让当前分支根据草稿模式决定是否允许跳过 CPU 长度快照。</p>
+<pre><code class="language-bash">export VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK=2
+export VLLM_ASCEND_FA4_TARGET_ATTN=1
+unset VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC
+</code></pre>
+<p>假设模型、权重、算子和图配置均兼容，且启动日志确认主模型和草稿都选中 FA4。以下三种情况使用完全相同的环境变量，K 都是 7。</p>
+<div class="matrix"><table>
+<thead>
+<tr>
+<th>启动参数与本步请求</th>
+<th>主模型验证范围</th>
+<th>GDN 走哪条路径</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="启动参数与本步请求"><code>enable_adaptive_verification=false</code>，完整的固定 K7 解码</td>
+<td data-label="主模型验证范围">每个请求最多 7 个草稿加 1 个主模型位置</td>
+<td data-label="GDN 走哪条路径">最大宽度 8，使用 034 原生递归路径。不会触发 AV 的 D-Cut 混合切片</td>
+</tr>
+<tr>
+<td data-label="启动参数与本步请求"><code>enable_adaptive_verification=true</code>，验证 A、验证 B、prefill</td>
+<td data-label="主模型验证范围">AV 在 A 和 B 之间重分配草稿，验证区在前且连续</td>
+<td data-label="GDN 走哪条路径">D-Cut 生效且长度、索引校验通过时，按验证区总长切两段</td>
+</tr>
+<tr>
+<td data-label="启动参数与本步请求">同样开启 AV，顺序变成验证 A、prefill、验证 B</td>
+<td data-label="主模型验证范围">验证位置被 prefill 隔开</td>
+<td data-label="GDN 走哪条路径">仍可用 D-Cut，但拆分和合并要按索引完成</td>
+</tr>
+</tbody>
+</table></div>
+<p>AV 由 <code>--speculative-config</code> 中的 <code>enable_adaptive_verification</code> 控制。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/spec_decode/dspark/av_config.py" target="_blank" rel="noopener noreferrer">AV 适配开关</a>控制 Ascend 是否包装上游管理器。单独设置 <code>DSPARK_AV_ADAPT=1</code> 不会开启 AV。两轮优化都随代码提供，没有一个用于切换“第一轮或第二轮”的环境变量。</p>
+<h3>哪些设置影响选择</h3>
+<p><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/envs.py" target="_blank" rel="noopener noreferrer">envs.py</a> 读取环境变量，<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/platform.py" target="_blank" rel="noopener noreferrer">platform.py</a> 结合模型与硬件选择后端。下表省略统一前缀 <code>VLLM_ASCEND_</code>。</p>
 <div class="matrix"><table>
 <thead>
 <tr>
@@ -390,40 +439,30 @@ section{margin-top:20px;padding-top:18px}
 </table></div>
 <ul>
 <li><strong>目标 FA4 加 AV</strong>要求支持的稠密 Qwen 混合模型，目标头维 256，草稿 128 或 256，FP16/BF16，DP=1、Mamba align、LM head TP ≤ 1。需有 confidence head、可用的 FULL decode 档位，关闭强制 eager 和 Xlite。034 的 LM head TP 默认 1 表示未切分。</li>
-<li><strong>长度快照</strong>仅在目标组全是 FA4/GDN、草稿组全是非因果 FA4/FIA Sink 等条件下才可跳过。并行计数同步、KV 传输、稀疏卸载等也会限制这条路径。核对主模型和草稿各层实际后端，再检查 trace 中的拷贝。</li>
+<li><strong>长度快照</strong>仅在目标组全是 FA4/GDN、草稿组全是非因果 FA4/FIA Sink 等条件下才可跳过。并行计数同步、KV 传输、稀疏卸载等也会限制这条路径。</li>
 <li><strong>GDN 分派</strong>先看 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/spec_decode/dspark/av_config.py" target="_blank" rel="noopener noreferrer">AV 条件</a>和 <code>_select_dspark_recurrent_backend</code>。自定义路径要求 NPU、BF16、通用元数据、自定义算子已启用且注册齐全。AV 适配覆盖 K=1–15、PP=PCP=DCP=1、无 LoRA/DBO，满足条件选 D-Cut。固定验证按最大 K+1 分派，≤8 时分派函数返回 fla，builder 沿用 034 原生路径，9–16 可选 legacy。超过 16 或条件不符时 builder 不指定自定义后端。</li>
 </ul>
+<h3>怎样确认这次真的走到了</h3>
+<ol>
+<li><strong>确认后端。</strong> <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/fa4_v1.py" target="_blank" rel="noopener noreferrer">FA4 初始化日志</a>分别打印 <code>Ascend causal FA4 selected</code> 和 <code>Ascend FA4 backend selected</code>。本文实测是 16 个目标层和 5 个草稿层。只看到其中一种日志，无法确认另一侧。FA4 需要 worker 安装带调度元数据接口的 <code>flash_attn_npu_4</code>，FIA Sink 依赖 <code>omni_custom_ops</code>。</li>
+<li><strong>确认 AV 在裁剪。</strong> <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/spec_decode/dspark/av_log.py" target="_blank" rel="noopener noreferrer">AV 汇总日志</a>中，<code>scheduled_drafts</code> 是计划草稿数，<code>admitted</code> 是实际送验数，最终接受数由主模型决定。<code>trimmed_steps=47/50</code> 表示 50 步里有 47 步发生裁剪。<code>graph=</code> 给出实际图模式，<code>conf_moved</code> 反映置信度是否变化，健康统计滞后一个窗口。</li>
+<li><strong>确认本步的优化。</strong> <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/model_runner.py" target="_blank" rel="noopener noreferrer">Runner</a> 用 <code>_can_skip_spec_cpu_length_sync</code> 决定是否复制并等待长度快照。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/gdn.py" target="_blank" rel="noopener noreferrer">GDN</a> 在非 RecoverSSM 路径读到有效的 <code>spec_prefix_tokens</code> 才会切片。启动日志不能证明这两点，需结合分支值和对应步骤的算子 trace 判断。</li>
+</ol>
 </section>
-<section id="perf"><h2>第一轮 · 固定 K7 验证</h2>
-<p>从移植验收提交到 <code>a6c6cb65e</code>，验证算法和 GDN 算子保持不变。以下优化也保留在 AV 分支，是否生效取决于每步的后端和批次布局。三项改动分别减少主机调度、词表读写和图缓冲更新的开销。</p>
-<div class="matrix"><table>
-<thead>
-<tr>
-<th>热点</th>
-<th>做了什么</th>
-<th>下一步看什么</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td data-label="热点">图回放</td>
-<td data-label="做了什么"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/aclgraph_utils.py" target="_blank" rel="noopener noreferrer">主图</a>与<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/spec_decode/dflash/aclgraph.py" target="_blank" rel="noopener noreferrer">草稿图</a>无更新任务时跳过更新流。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/spec_decode/dflash/speculator.py" target="_blank" rel="noopener noreferrer">DFlash</a>传递真实提案标志，<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py" target="_blank" rel="noopener noreferrer">DSpark</a>对已捕获、全 FA4、无更新任务的 FULL 图复用设备元数据，仍刷新一次 block table</td>
-<td data-label="下一步看什么">短输入 24 步中回放保持 48 次，事件记录 360 → 312，跨流等待 168 → 120。输出 D2H 次数未变。分开统计混合 prefill、未捕获图、非空任务和纯 decode</td>
-</tr>
-<tr>
-<td data-label="热点">Markov bias</td>
-<td data-label="做了什么"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/ops/triton/sample/categorical_sample.py" target="_blank" rel="noopener noreferrer">categorical_sample.py</a>在两段采样 kernel 加载 logits 时加 bias，保留 FP32 加法、原类型舍入和 cache 语义。广播、特殊布局、缓存别名先单独计算加法结果再采样</td>
-<td data-label="下一步看什么">短输入 24 步少 504 次 Cast、168 次 Add。检查 <code>_can_inline_bias</code> 命中率、两段 kernel 耗时以及 token 与 cache 逐值一致性</td>
-</tr>
-<tr>
-<td data-label="热点">GDN 元数据</td>
-<td data-label="做了什么"><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/gdn_attn_builder.py" target="_blank" rel="noopener noreferrer">gdn_attn_builder.py</a>把已有的 <code>_materialize_cached_spec_decode</code> 从布局命中扩展到符合条件的首建和未命中，复用已解析的状态索引，一次刷新边界、计数和 padding</td>
-<td data-label="下一步看什么">混合批次、录图、类型或容量不符走通用路径。两个观测窗口各仅多一次融合调用，先统计布局未命中频率再决定是否继续改</td>
-</tr>
-</tbody>
-</table></div>
-<h3>全词表，关闭 AV</h3>
-<p>TPOT 衡量首个 token 之后平均每输出一个 token 的耗时。解码每步耗时和每步实际产出的 token 数都会影响结果。下表按改动依次叠加，保留中间阶段的回退。</p>
+<section id="perf"><h2>第一轮优化 · 缩短每步解码耗时</h2>
+<p><strong>为什么做。</strong> 移植完成后，固定 K7 已能正常出词。但每步解码仍要处理图更新、7 个草稿位置的采样和 GDN 状态信息。这些操作在每一步重复，哪怕每次只多一次等待或一次全词表读写，长输出也会反复付出这笔开销。</p>
+<p><strong>改了什么。</strong> <a href="https://github.com/fg11991/vllm-ascend/commit/a6c6cb65eacd26fe2813ae168ad0148dc1fa9016" target="_blank" rel="noopener noreferrer">a6c6cb65e</a> 保留验证算法和 GDN 计算公式，减少以下三处重复工作。固定 K7 是本轮的测试配置，开启 AV 后，满足条件的步骤也能复用这些改动。</p>
+<h3>图回放跳过空任务</h3>
+<p>原来主模型和草稿图即使没有要更新的注意力任务，也会记录事件、等待更新流。现在<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/aclgraph_utils.py" target="_blank" rel="noopener noreferrer">主图</a>和<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/spec_decode/dflash/aclgraph.py" target="_blank" rel="noopener noreferrer">草稿图</a>在任务为空时直接回放。对已捕获、全 FA4 且无更新任务的 FULL 图，<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/spec_decode/dspark/speculator.py" target="_blank" rel="noopener noreferrer">真实草稿提案</a>复用设备元数据，仍刷新一次页表，保证读到本轮 KV。</p>
+<p>短输入 C1 和 C16 的 24 步采样窗口中，图回放均保持 48 次，事件记录从 360 降到 312，跨流等待从 168 降到 120。平均每步各省 2 次，输出拷贝次数不变。</p>
+<h3>采样时直接加 Markov 偏置</h3>
+<p>原来每个草稿位置都要对整张词表先转精度、加偏置、再转回，采样内核随后又读一遍结果。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/ops/triton/sample/categorical_sample.py" target="_blank" rel="noopener noreferrer">categorical_sample.py</a> 改为在两段采样内核读取 logits 时直接加偏置，仍按 FP32 相加并舍入到原精度，同时保留采样缓存语义。广播、特殊布局或缓存共用存储时沿用旧流程。</p>
+<p>短输入 24 步中少了 504 次 Cast 和 168 次 Add，相当于每步 7 个位置各少 3 次类型转换和 1 次加法。单卡 8 请求的图回放微基准从 0.150 降到 0.119 ms/次，6 项单卡一致性测试通过。</p>
+<h3>GDN 首次构建也能一次写完元数据</h3>
+<p>034 在布局缓存命中时，已能用一个内核刷新图缓冲。首次构建或布局变化时，原流程还要分开写状态索引、请求边界、接受计数和补齐行。我们在 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/gdn_attn_builder.py" target="_blank" rel="noopener noreferrer">gdn_attn_builder.py</a> 里让符合条件的纯投机解码复用同一个内核。混合批次和录图仍走通用路径。</p>
+<p>短输入 C16 和长输入 C8 的两个 trace 窗口各只多命中一次融合内核。这个结果确认了新增路径确实执行过，无法把整机延迟的变化全部归给它。</p>
+<h3>第一轮结果</h3>
+<p><strong>2048 输入、8 并发的 P50 TPOT 从 42.910 降至 36.097 ms/token，降低 15.88%。</strong> P95 从 54.977 降至 46.521 ms/token，吞吐从 157.873 升至 183.195 tok/s。对照版本已完成 030 迁移。TPOT 表示首个 token 后平均每生成一个 token 花费的时间。</p>
 <p>910B3 TP4，CANN 9.3，FA4 0.6.0，Qwen3.8-27B + FullVocab step60000。固定 K7，AV 关闭，异步调度，<code>FULL_DECODE_ONLY</code>，批次预算 4096，probabilistic，temperature 0.8，top_p 0.95。输入 ID 和种子固定，每请求输出 128 token。下表为三轮无 profiler 的 P50 中位数，单位 ms/token。C 表示并发请求数。</p>
 <figure><figcaption><strong>全词表 · AV 关闭 · P50 TPOT</strong> · ms/token，越低越好</figcaption>
 <div id="tabs" role="group" aria-label="输入长度与并发"></div><div id="plot" aria-live="polite"></div></figure><div class="matrix"><table>
@@ -480,16 +519,18 @@ section{margin-top:20px;padding-top:18px}
 </tr>
 </tbody>
 </table></div>
-<p><strong>15.88% 是相对已移植版本的组合收益。</strong> 未做社区原版与本分支的同负载测速。C1 几乎持平，2048 / C16 加采样后还曾回退。阶段之间的接受轨迹和批形会变，不能把相邻列差值全部归给某个 kernel。另测分段图，2048 / C8 降至 30.448，2048 / C16 却升到 67.045，不能只用 C8 决定默认图模式。</p>
+<p><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/adaptation_docs/2026-12-11_DSparkTPOT%E4%BC%98%E5%8C%96.md" target="_blank" rel="noopener noreferrer">分阶段实验</a>按列逐项叠加。单并发基本持平。2048 / C16 在加入采样融合后曾从 48.827 回升到 55.990，三项合并后为 50.318。各阶段的草稿接受轨迹和批次布局不同，相邻列差值包含这些变化。</p>
 </section>
-<section id="av"><h2>第二轮 · AV 的两项优化</h2>
-<p>第二轮对照的基线已经包含第一轮代码。两版都启用 AV，置信度、预算分配、采样算法和模型权重保持一致。优化集中在草稿重分配之后和 GDN 混合批次执行期间。</p>
-<h3>减少长度同步和两次临时上传</h3>
+<section id="av"><h2>第二轮优化 · 减少 AV 的数据搬运</h2>
+<p><strong>为什么做。</strong> 开启 AV 后，CPU 会先排出临时布局，NPU 再按置信度分配实际送验位置。原流程在两端重复传递长度和偏移。此外，验证请求与新请求的提示词计算（prefill）混在同一步时，GDN 每层都要按索引拆散、再合并数据，即使两组 token 已经连续排列。</p>
+<p><strong>改了什么。</strong> 基线 <code>3ba839111</code> 已包含第一轮优化。这次保持两版 AV 都开启，置信度、预算分配、采样算法和权重不变，只改数据传输和混合批次的拆分方式。</p>
+<h3>省掉一次长度回传和两次临时上传</h3>
 <p><a href="https://github.com/fg11991/vllm-ascend/commit/50ef820d14917cfd2bbd13a02da7b1458b583aa1" target="_blank" rel="noopener noreferrer">50ef820d1</a> 处理两个方向的数据传输。</p>
 <ul>
-<li><strong>设备到主机。</strong> <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/envs.py" target="_blank" rel="noopener noreferrer">envs.py</a> 在草稿模式 2 下默认允许使用设备长度。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/model_runner.py" target="_blank" rel="noopener noreferrer">model_runner.py</a> 确认实际目标、草稿后端和并行条件后才跳过 CPU 快照。设 <code>VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC=0</code> 只恢复快照，下面两项优化仍然生效。</li>
+<li><strong>设备到主机。</strong> <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/envs.py" target="_blank" rel="noopener noreferrer">envs.py</a> 在草稿模式 2 下默认允许使用设备长度。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/worker/v2/model_runner.py" target="_blank" rel="noopener noreferrer">model_runner.py</a> 确认实际目标、草稿后端和并行条件后才跳过 CPU 快照。CPU 在准备下一批时也省去了等待这份快照的时间。显式设 <code>VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC=0</code> 只恢复快照，不会恢复两次临时上传。</li>
 <li><strong>主机到设备。</strong> 当 manager 存在且当前步有草稿计数时，<code>reallocate_drafts</code> 直接返回设备上的 <code>query_start_loc</code> 和 <code>cu_num_logits</code>。Runner 不再提前上传两份随后被覆盖的 CPU 临时布局。请求索引映射仍需上传，FIA 仍会校正、补齐并上传最终边界。非 AV 步沿用原流程。</li>
 </ul>
+<p>只合入传输改动时，2048 输入、8 并发的六轮主测 P50 TPOT 相对基线降低 6.98%。</p>
 <h3>让有序混合批次直接切片</h3>
 <p><a href="https://github.com/fg11991/vllm-ascend/commit/15adb7a9ca524f8789d54db587cd408b9a88729b" target="_blank" rel="noopener noreferrer">15adb7a9c</a> 处理同一步里的验证请求和 prefill 请求。第一轮 GDN 融合只覆盖纯投机解码，这次改动覆盖其中一种混合布局。</p>
 <div class="matrix"><table>
@@ -514,9 +555,9 @@ section{margin-top:20px;padding-top:18px}
 </tbody>
 </table></div>
 <p><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/gdn_attn_builder.py" target="_blank" rel="noopener noreferrer">GDN builder</a> 仅在 D-Cut 与 prefill 混合、所有验证行连续排在最前、长度合法且索引数量吻合时填写 <code>spec_prefix_tokens</code>。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/vllm_ascend/attention/gdn.py" target="_blank" rel="noopener noreferrer">GDN 前向</a> 按这个总长度切分 QKV、g 和 beta，按需转连续存储，再直接写回两段输出。RecoverSSM 不使用该标记。不能用主机临时长度推断每个请求的分界。</p>
-<p><strong>如何隔离收益。</strong> 用 <code>3ba839111</code> 对照 <code>50ef820d1</code> 看传输改动，再用 <code>50ef820d1</code> 对照 <code>15adb7a9c</code> 看切片。历史传输版主测六轮下降 6.98%，最终版来自另一组十二轮配对。二者相减无法得到 GDN 的独立收益。</p>
-</section>
-<section id="results"><h2>AV 性能与验证</h2>
+<p>两段 rank 0 混合负载 trace 中，<code>aten::index_select</code> 从 1490 降至 50，<code>aten::index_copy_</code> 从 480 降至 0。我们还在同一次前向里分别执行切片和原索引逻辑，逐层比较 QKV、门控和输出。四个 rank 合计 11712 次检查全部通过。</p>
+<div id="results"><h3>第二轮结果</h3>
+<p><strong>2048 输入、8 并发的 P50 TPOT 从 40.29 降到 36.19 ms/token，降低 10.17%。</strong> 这组结果来自两项优化合并后的 12 轮配对。传输版的 6.98% 来自另外 6 轮，两个降幅相减无法得到切片的独立收益。</p>
 <p>FullVocab step60000，Qwen3.8-27B，910B3 TP4，CANN 9.3，修复版 FA4 0.6.0。双方都使用 K7、AV、异步调度、<code>FULL_DECODE_ONLY</code>、131072 上下文、64 请求上限和 4096 批次预算。temperature 0.8，top_p 0.95，seed 72。固定输入 ID，输出 128 token，首末非空流式输出时间差除以 127 得到 TPOT。每轮先算分位数，再跨轮取中位数。</p>
 <h3>全词表，开启 AV</h3>
 <figure><figcaption><strong>全词表 · AV 开启</strong>　P50 TPOT，ms/token</figcaption>
@@ -614,27 +655,71 @@ section{margin-top:20px;padding-top:18px}
 </tr>
 </tbody>
 </table></div>
-<p><strong>2048 / C16 的首 token 变慢了。</strong> TPOT 降低的同时，TTFT P50 从 1609 升至 1683 ms。若业务在意首字响应，下一轮要同时记录排队时间、prefill 耗时和 decode 延迟。</p>
+<p><strong>2048 / C16 的首 token 变慢了。</strong> TPOT 降低的同时，TTFT P50 从 1609 升至 1683 ms。这组配置改善了持续生成速度，首字响应付出了 74 ms 的代价。</p>
 <h3>验证证据与未合入实验</h3>
 <ul>
-<li><strong>算子与正确性。</strong> 两段 rank 0 混合负载 trace 中，<code>aten::index_select</code> 从 1490 降至 50，<code>aten::index_copy_</code> 从 480 降至 0。四个 rank 合计 11712 次同前向逐层对照通过。CPU 回归 892 项通过、1 项跳过。开放式贪心输出跨启动存在差异，基线自身也能复现，小样本无法证明精度等价。</li>
+<li><strong>算子与正确性。</strong> CPU 回归 892 项通过、1 项跳过。开放式贪心输出跨启动存在差异，基线自身也能复现，小样本无法证明精度等价。</li>
 <li><strong>未改默认配置。</strong> 传输版加分段图后主测上升 16.78%。最终版另试 NZ 权重和 8192 批次预算，相对原基线分别下降 6.69% 和 4.81%。单线程组合在 2048 / C16 降低 16.81%，但 C8 仅降 7.21%，主测仍用 8 线程。额外捕获 19 张小请求图的实验也未合入。</li>
-</ul>
+</ul></div>
 </section>
-<section id="next"><h2>优化接手顺序</h2>
-<ol>
-<li><strong>先固定 FA4 二进制。</strong> 本仓库只有<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/tools/fa4/final-kv-tile.patch" target="_blank" rel="noopener noreferrer">源码补丁</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/tools/fa4/rebuild.sh" target="_blank" rel="noopener noreferrer">重建</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/tools/fa4/use.sh" target="_blank" rel="noopener noreferrer">启用</a>和<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/tools/fa4/repro.py" target="_blank" rel="noopener noreferrer">探针</a>。旧版 split-KV 在最后一个块可能继续分配越界行。修复前后均可能显示 0.6.0，记录实际加载的 .so 路径、摘要和探针结果。对照两端必须一致。</li>
-<li><strong>固定 K7 先复测 2048 / C16。</strong> 用相同请求分别测 C8 和 C16，按纯 decode 与混合 prefill 分组。记录 P50/P95 TPOT、TTFT、输出吞吐、每步实际接受数及图命中率。计时和采集 trace 分开，保留 256 / C1 作为低并发对照。</li>
-<li><strong>复现 AV 优化。</strong> 两端固定 <code>VLLM_ASCEND_ENABLE_DSPARK_FIA_SINK=2</code>、<code>VLLM_ASCEND_FA4_TARGET_ATTN=1</code>、<code>OMP_NUM_THREADS=8</code>，取消显式设置 <code>VLLM_ASCEND_FA4_AV_SKIP_CPU_LENGTH_SYNC</code>，让各版本采用各自默认值。确认目标 16 层、草稿 5 层均选中 FA4。按有序混合、交错混合、纯 decode 统计步数和耗时。</li>
-<li><strong>单独评价 AV 策略。</strong> 同一份支持 confidence head 的权重先比较 AV 关和开。看 <code>trimmed_steps</code>、<code>conf_moved</code>、准入量、实际接受量与可达档位的验证耗时。健康统计滞后一个窗口。若裁剪很多但验证耗时曲线平坦，优先检查图档位。再单测缩词表展开和 W8A8 K/V 投影。</li>
-<li><strong>提交前守住正确性。</strong> 检查拒绝草稿后的页表、上轮接受数大于当前长度、满批转小批、混合 prefill、不同状态跨度以及采样缓存。TP8、生产 OPD 权重和 FIA Sink 模式 1 仍需独立验证性能。</li>
-</ol>
+<section id="fault"><h2>故障复盘 · FA4 访存越界</h2>
+<p><strong>8 个请求只有第 0–7 行，FA4 却让后续计算核继续处理第 8 行及以后的任务。</strong> 问题出在外部 FA4 算子分配 split-KV 任务时漏了结束判断。B4 现场运行固定 K7，AV 关闭。只加载 FA4、脱离 vLLM 服务也能复现故障。</p>
+<h3>为什么报错出现在同步操作</h3>
+<p>910B4 的 8 并发服务在第 3 轮报错。Python 栈停在 <code>copy_event.synchronize()</code>，返回 <code>507011</code>。NPU 异步执行，前面已经提交的算子可以先出错，CPU 到同步点才收到异常。设备日志里出现 <code>fftsplus aivector error</code>、<code>0x800000</code> 和非法全局内存（GM）地址。</p>
+<p>我们在 910B3 重发原来的 8 条请求，连续 20 轮、160 条全部成功。两台机器的模型权重和草稿不同，生成长度与草稿接受轨迹也会不同。即使输入相同，也不一定能重现崩溃那一步的 KV 长度组合。于是我们从调度日志里提取那一步的 8 个前缀长度，直接交给 FA4 分块。</p>
+<h3>最后一个 KV 块为什么会越界</h3>
+<p>split-KV 把同一个请求的长 KV 拆给多个核计算，再合并结果。每个核拿到一段请求行号和块范围。B4 现场每个请求验证 8 个位置，8 个请求合计 64 个 token。这里的行号按请求计数，所以最大合法行号仍是 7。</p>
+<div class="matrix"><table>
+<thead>
+<tr>
+<th>分块过程</th>
+<th>故障版</th>
+<th>修复版</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="分块过程">核 10 处理最后一个不满的块</td>
+<td data-label="故障版">已经完成第 7 行，<code>advanceCounters()</code> 把行号推进到 8，却继续分配</td>
+<td data-label="修复版">发现行号等于批大小 8，调用 <code>finishBatch(10)</code>，写入活跃核数 11 并退出</td>
+</tr>
+<tr>
+<td data-label="分块过程">核 11 尝试取任务</td>
+<td data-label="故障版">读取不存在的第 8 行长度，现场分到第 8–10 行</td>
+<td data-label="修复版">核 11–19 空闲，不再取任务</td>
+</tr>
+<tr>
+<td data-label="分块过程">设备执行</td>
+<td data-label="故障版"><code>needCoreNum=0</code> 使空闲核屏蔽失效，最大行号达到 18。报错的块编号为 14、16、19</td>
+<td data-label="修复版">只启用核 0–10，最大行号 7</td>
+</tr>
+</tbody>
+</table></div>
+<p>这里有两次不同的越界。分块逻辑先越界读取请求长度，生成错误的行范围。设备随后按这些行计算地址，写回分块中间结果时可能访问未映射的显存。相邻内存里的值会影响错误地址，因此分块已经出错，服务却可能暂时没有崩溃。</p>
+<figure id="cores"><figcaption><strong>B4 现场 · 20 个核各自分到了哪些请求行</strong></figcaption>
+<div class="choices" role="group" aria-label="切换 FA4 版本"><button aria-pressed="true">故障版</button><button aria-pressed="false">修复版</button></div>
+<div class="map"><div><small>核 0</small><b>0–0</b></div><div><small>核 1</small><b>0–0</b></div><div><small>核 2</small><b>0–1</b></div><div><small>核 3</small><b>2–2</b></div><div><small>核 4</small><b>2–2</b></div><div><small>核 5</small><b>3–3</b></div><div><small>核 6</small><b>3–4</b></div><div><small>核 7</small><b>4–4</b></div><div><small>核 8</small><b>4–5</b></div><div><small>核 9</small><b>6–6</b></div><div><small>核 10</small><b>6–7</b></div><div><small>核 11</small><b>8–10</b></div><div><small>核 12</small><b>10–11</b></div><div><small>核 13</small><b>11–12</b></div><div><small>核 14</small><b>12–13</b></div><div><small>核 15</small><b>13–14</b></div><div><small>核 16</small><b>14–15</b></div><div><small>核 17</small><b>15–16</b></div><div><small>核 18</small><b>16–17</b></div><div><small>核 19</small><b>17–18</b></div></div>
+<p class="detail" aria-live="polite"></p></figure>
+<h3>修复在哪，如何确认有效</h3>
+<p><a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/tools/fa4/final-kv-tile.patch" target="_blank" rel="noopener noreferrer">源码补丁</a> 修改外部 <code>csrc/ascend910/flash_attn_npu_4/fa_split.h</code> 的 <code>fillCoreInfoForFlashDecode()</code>。在每核循环末尾推进计数器后立即判断批次是否结束。Host 和 AICPU 使用同一份头文件，重建时两端都要更新。</p>
+<pre><code class="language-cpp">advanceCounters();
+if (nowBIdx == ctx.batch_size) {
+    finishBatch(coreIdx);
+    break;
+}
+</code></pre>
+<ul>
+<li><strong>B4 快照在 B3 的对照。</strong> 同一批数据下，现场同版二进制和未打补丁的源码重编版都分配了越界行。实际下发现场版算子时，进程退出码为 134，设备故障指令偏移与 B4 一致，均为 <code>0x10b10</code>。修复版分块合法，算子正常返回。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/adaptation_docs/2026-12-15_1214debug%E7%8E%B0%E5%9C%BA%E5%8C%85%E5%A4%8D%E7%8E%B0%E5%88%A4%E5%AE%9A.md" target="_blank" rel="noopener noreferrer">现场对照记录</a>没有覆盖修复版在 B4 原服务的最终验收。</li>
+<li><strong>另一组 12 月 14 日批次。</strong> 同源构建前后各检查 500 次，分块越界从 500 次降至 0 次。这批数据修复后需要 13 个核，与上面 B4 批次的 11 个核不同。五组 BF16 数值对照的最大绝对差均为 0.0020。<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/docs/2026-12-14_DSpark%E8%BF%81%E7%A7%BB%E4%B8%8ETPOT%E4%BC%98%E5%8C%96.md" target="_blank" rel="noopener noreferrer">原始复盘</a>还记录了 28 分钟服务回归。此处验证的是访存正确性，未把吞吐波动计入两轮 TPOT 收益。</li>
+</ul>
+<p><strong>部署边界。</strong> 本仓库提供<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/tools/fa4/rebuild.sh" target="_blank" rel="noopener noreferrer">重建脚本</a>、<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/tools/fa4/use.sh" target="_blank" rel="noopener noreferrer">启用脚本</a>和<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/tools/fa4/repro.py" target="_blank" rel="noopener noreferrer">元数据探针</a>。故障版与修复版都可能显示 0.6.0，单看版本号无法判定是否已修复。</p>
 <h3>FA4 现场批次检查</h3>
 <p>在已配置 Ascend 910 依赖且逻辑设备 0 映射到测试卡的容器中执行。传入已计算的 KV 前缀，探针内部加 8。默认只检查调度元数据。</p>
 <pre><code class="language-bash">python tools/fa4/repro.py --prefix 1153,347,808,505,1063,251,698,356
 </code></pre>
 <p>返回 0 表示该批分块合法，10 表示异常，2 表示未覆盖目标路径。历史修复版在这组 B4 快照上使用 11 个活跃核，最大行号 7。若需切换，在准备启动服务的终端执行 <code>source tools/fa4/use.sh</code> 后重测，首次会构建。已启动的进程不会自动替换算子。详见 <a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/adaptation_docs/2026-12-15_1214debug%E7%8E%B0%E5%9C%BA%E5%8C%85%E5%A4%8D%E7%8E%B0%E5%88%A4%E5%AE%9A.md" target="_blank" rel="noopener noreferrer">B4 复现判定</a>与<a href="https://github.com/fg11991/vllm-ascend/blob/6defd13080701245e47b0295c35d1aab5e035dfd/adaptation_docs/2026-12-14_FA4%E4%BF%AE%E5%A4%8D%E5%8C%85%E9%83%A8%E7%BD%B2%E4%B8%8E%E6%BA%90%E7%A0%81%E9%87%8D%E5%BB%BA%E6%8C%87%E5%8D%97.md" target="_blank" rel="noopener noreferrer">部署指南</a>。</p>
-<h3>验证依据与代码复查</h3>
+</section>
+<section id="next"><h2>验证依据与代码复查</h2>
 <div class="matrix"><table>
 <thead>
 <tr>
@@ -735,6 +820,20 @@ document.querySelectorAll('#results figure').forEach((fig,kind)=>{
   });
   select(kind===1?1:0);
 });
+const coreMap=q('#cores .map');
+const coreRows=[...coreMap.querySelectorAll('b')];
+const ranges=coreRows.map(el=>el.textContent);
+const versions=[...document.querySelectorAll('#cores button')];
+function showVersion(fixed){
+  versions.forEach((el,i)=>el.setAttribute('aria-pressed',i===Number(fixed)));
+  coreMap.classList.toggle('fixed',fixed);
+  coreRows.forEach((el,i)=>el.textContent=fixed && i>=11?'空闲':ranges[i]);
+  const detail=q('#cores .detail');
+  detail.classList.toggle('warning',!fixed);
+  detail.textContent=fixed?'核 10 完成第 7 行后结束分配。核 11–19 空闲，前 11 个核的工作保持不变。':'合法行号为 0–7。核 11 开始越界，核 19 分到第 17–18 行。';
+}
+versions.forEach((el,i)=>el.onclick=()=>showVersion(i===1));
+showVersion(false);
 const sections = [...document.querySelectorAll('section')];
 function highlight(){
   const current=sections.filter(el => el.getBoundingClientRect().top<=100).pop() || sections[0];
